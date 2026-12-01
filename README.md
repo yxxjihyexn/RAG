@@ -82,7 +82,7 @@ venv\Scripts\python.exe -m pip install -r requirements.txt
 ### 3. 최종 제출 파일 만들기
 
 ```powershell
-venv\Scripts\python.exe steps\s10_rewrite\pipeline.py
+venv\Scripts\python.exe steps\s11b_llm_pick10\pipeline.py
 ```
 
 **질문 재작성과 최종 1위 고르기에 Claude API를 쓰므로 `.env`에 `CLAUDE_API_KEY`가 필요합니다** (`.env.example`을 `.env`로 복사해 채우기). 만든 결과는 `cache/rewrite.json`, `cache/llm_pick.json`에 저장돼 다시 호출하지 않습니다.
