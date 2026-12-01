@@ -26,6 +26,11 @@ config 키 (기본값 = baseline과 같은 구성)
   llm_pick     0 | N : 리랭커 상위 N개를 Haiku에게 보여주고 질문에 직접 답하는 조각 하나를 골라 1위로 (s11)
   pick_kind    False | True : Haiku에게 조각 종류 라벨(약관 본문 / 안내 자료 / 예시 그림 설명)을 보여주고 본문 우선 규칙 추가 (s12)
   llm_pick_vote None | [N1, N2] : 후보 N1개·N2개로 각각 Haiku에게 물어 둘 다 같은 조각을 고를 때만 1위로 (s14)
+  rewrite="fuse" : 원래 질문과 풀어 쓴 문장을 따로 검색해 순위로 합침 (s15a)
+  rerank_fuse  0 | k : 리랭커 순위와 1차 검색 순위를 1/(k+순위)로 합쳐 최종 순서 (s15b)
+  rerank_fuse_w 1.0 : rerank_fuse에서 1차 검색 순위의 비중 (s15c)
+  pick_rider   False | True : 질문에 특약 단서가 있으면 그 특약 조각만 Haiku의 1위 후보로 (s16a)
+  pick_prompt  "v1" | "v2" : v2 = 조각마다 yes/partial/no를 먼저 판단하고 고르게 (잘린 조각 피하기) (s16b)
 """
 import bisect
 import json
@@ -43,7 +48,7 @@ TOP_K, MAX_CHARS, MAX_BYTES = 5, 500, 3 * 1024 * 1024
 EMBED_BATCH = 4  # 임베딩 한 번에 처리하는 개수 (큰 모델에서 메모리 부족을 피하려고 16 → 4)
 
 DEFAULT = {"drop_pages": False, "table": None, "chunker": "page", "merge_small": 0, "strip_footer": False, "prefix": False, "embed_model": "intfloat/multilingual-e5-small",
-           "retriever": "vector", "bm25_weight": 1.0, "rider_boost": False, "rerank": None, "rerank_n": 20, "dedup": None, "rewrite": False, "llm_pick": 0, "pick_kind": False, "llm_pick_vote": None}
+           "retriever": "vector", "bm25_weight": 1.0, "rider_boost": False, "rerank": None, "rerank_n": 20, "dedup": None, "rewrite": False, "llm_pick": 0, "pick_kind": False, "llm_pick_vote": None, "rerank_fuse": 0, "rerank_fuse_w": 1.0, "pick_rider": False, "pick_prompt": "v1"}
 
 
 # ---------------- 1. 파싱 (한 번만 하고 저장) ----------------
@@ -405,16 +410,35 @@ def kind_label(r: dict) -> str:
     return f"[{r['contract']} › {kind}] "
 
 
-def llm_pick_best(items: list[tuple[str, list[str]]], prefer_body: bool = False) -> list[int]:
+PICK_SYSTEM_V2 = """당신은 보험 약관 검색 결과를 검토하는 사람입니다.
+<question>은 고객 질문이고, <passage n="번호">들은 검색된 약관 조각입니다 (앞의 [ ]는 그 조각이 속한 특약·구역 이름).
+
+먼저 조각마다 '이 조각만 보고 질문에 답할 수 있는가'를 판단해 checks에 적으세요.
+- yes: 질문이 묻는 숫자·기간·조건·절차가 이 조각에 실제로 적혀 있다.
+- partial: 관련 내용은 있지만 핵심이 빠졌거나, 문장·표가 중간에 잘려 답이 끝까지 나오지 않는다.
+- no: 답이 없다. 질문이 특정 특약을 가리키는데 [ ]의 특약이 다른 경우도 no.
+그다음 best에 가장 좋은 조각 번호를 고르세요: yes 중에서 질문에 가장 직접적인 것. yes가 없으면 partial 중에서.
+조각에 적힌 내용만으로 판단하고, 약관 바깥 지식으로 답을 추측하지 않습니다."""
+PICK_SCHEMA_V2 = {"type": "object",
+                  "properties": {"checks": {"type": "array", "items": {"type": "object", "properties": {
+                      "n": {"type": "integer"}, "answer": {"type": "string", "enum": ["yes", "partial", "no"]}},
+                      "required": ["n", "answer"], "additionalProperties": False}},
+                      "best": {"type": "integer"}},
+                  "required": ["checks", "best"], "additionalProperties": False}
+
+
+def llm_pick_best(items: list[tuple[str, list[str]]], prefer_body: bool = False, version: str = "v1") -> list[int]:
     """(질문, 후보 조각 글 목록)마다 Haiku가 '직접 답하는' 조각 번호(0부터)를 고른다. cache/llm_pick.json에 저장해 재사용.
-    prefer_body=True면 '본문 조항 우선' 규칙을 추가 (s12)."""
-    system = PICK_SYSTEM + (PREFER_BODY_RULE if prefer_body else "")
+    prefer_body=True면 '본문 조항 우선' 규칙을 추가 (s12).
+    version="v2"면 조각마다 yes/partial/no를 먼저 판단한 뒤 고르게 함 (s16b)."""
+    system = (PICK_SYSTEM_V2 if version == "v2" else PICK_SYSTEM) + (PREFER_BODY_RULE if prefer_body else "")
+    schema = PICK_SCHEMA_V2 if version == "v2" else PICK_SCHEMA
     import hashlib
     import os
     from concurrent.futures import ThreadPoolExecutor
     cfile = CACHE / "llm_pick.json"
     cache = json.loads(cfile.read_text(encoding="utf-8")) if cfile.exists() else {}
-    keyf = lambda q, ps: hashlib.sha1((REWRITE_MODEL + ("|body" if prefer_body else "") + "|" + q + "\n" + "\n<>\n".join(ps)).encode("utf-8")).hexdigest()[:20]  # noqa: E731
+    keyf = lambda q, ps: hashlib.sha1((REWRITE_MODEL + ("|body" if prefer_body else "") + ("" if version == "v1" else "|" + version) + "|" + q + "\n" + "\n<>\n".join(ps)).encode("utf-8")).hexdigest()[:20]  # noqa: E731
     keys = [keyf(q, ps) for q, ps in items]
     todo = [(k, q, ps) for k, (q, ps) in zip(keys, items) if k not in cache]
     if todo:
@@ -429,8 +453,8 @@ def llm_pick_best(items: list[tuple[str, list[str]]], prefer_body: bool = False)
             msg = f"<question>{q}</question>\n" + "\n".join(f'<passage n="{i + 1}">\n{p}\n</passage>' for i, p in enumerate(ps))
             for _ in range(3):
                 try:
-                    r = client.messages.create(model=REWRITE_MODEL, max_tokens=200, system=system,
-                                               output_config={"format": {"type": "json_schema", "schema": PICK_SCHEMA}},
+                    r = client.messages.create(model=REWRITE_MODEL, max_tokens=200 if version == "v1" else 1500, system=system,
+                                               output_config={"format": {"type": "json_schema", "schema": schema}},
                                                messages=[{"role": "user", "content": msg}])
                     b = json.loads(next(x.text for x in r.content if x.type == "text"))["best"] - 1
                     return b if 0 <= b < len(ps) else 0
@@ -532,7 +556,18 @@ class Pipeline:
         n = max(TOP_K, c["rerank_n"] if c["rerank"] else TOP_K)
         if c["rider_boost"]:
             n = max(n, 30)
-        if c["rewrite"]:  # 1차 후보 찾기에만: 원래 질문 + 약관 말투로 풀어 쓴 문장 (리랭커는 원래 질문으로)
+        if c["rewrite"] == "fuse":  # (s15a) 원래 질문과 풀어 쓴 문장을 '따로' 검색해서 순위로 합침 (RRF)
+            rws = rewrite_queries(qs)
+            a_lists = self.candidates(qs, 50)
+            b_lists = self.candidates([rw or q for q, rw in zip(qs, rws)], 50)
+            cands = []
+            for a_l, b_l in zip(a_lists, b_lists):
+                sc = {}
+                for lst_ in (a_l, b_l):
+                    for rank, i in enumerate(lst_):
+                        sc[i] = sc.get(i, 0) + 1 / (60 + rank + 1)
+                cands.append(sorted(sc, key=lambda i: -sc[i])[:n])
+        elif c["rewrite"]:  # 1차 후보 찾기에만: 원래 질문 + 약관 말투로 풀어 쓴 문장 (리랭커는 원래 질문으로)
             cands = self.candidates([q + " " + rw for q, rw in zip(qs, rewrite_queries(qs))], n)
         else:
             cands = self.candidates(qs, n)
@@ -568,7 +603,14 @@ class Pipeline:
                         cache[keys[k]] = float(v)
                     n_new += len(todo)
                 sc = [cache[key] for key in keys]
-                new.append([lst[j] for j in np.argsort(-np.asarray(sc))])
+                order = [lst[j] for j in np.argsort(-np.asarray(sc))]
+                if c["rerank_fuse"]:  # (s15b) 리랭커 순위와 1차 검색 순위를 함께 반영: 1/(k+리랭커순위) + 1/(k+1차순위)
+                    k_ = c["rerank_fuse"]
+                    pos1 = {i: r for r, i in enumerate(lst)}
+                    pos2 = {i: r for r, i in enumerate(order)}
+                    w_ = c["rerank_fuse_w"]  # 1차 검색 순위의 비중 (리랭커는 1.0)
+                    order = sorted(lst, key=lambda i: -(1 / (k_ + pos2[i] + 1) + w_ / (k_ + pos1[i] + 1)))
+                new.append(order)
                 if n_done % 10 == 0 or n_done == len(qs):
                     print(f"  리랭킹 {n_done}/{len(qs)} (새로 계산한 쌍 {n_new})", flush=True)
                     if n_new:
@@ -587,9 +629,17 @@ class Pipeline:
         elif c["llm_pick"]:  # Haiku가 상위 N개 중 '직접 답하는' 조각을 골라 1위로 (나머지 순서는 그대로)
             N = c["llm_pick"]
             label = (lambda r: kind_label(r) + r["text"]) if c["pick_kind"] else (lambda r: index_text(r, c))
-            picks = llm_pick_best([(q, [label(self.rows[i]) for i in lst[:N]]) for q, lst in zip(qs, cands)],
-                                  prefer_body=c["pick_kind"])
-            cands = [[lst[b]] + [i for k, i in enumerate(lst) if k != b] for lst, b in zip(cands, picks)]
+            pools = []
+            for q, lst in zip(qs, cands):
+                pool = lst[:N]
+                rider = rider_in_question(q) if c["pick_rider"] else None
+                if rider:  # (s16a) 질문이 특약을 가리키면 그 특약의 조각만 1위 후보로
+                    same = [i for i in lst if self.rows[i]["contract"].startswith(rider)][:N]
+                    pool = same or pool
+                pools.append(pool)
+            picks = llm_pick_best([(q, [label(self.rows[i]) for i in pool]) for q, pool in zip(qs, pools)],
+                                  prefer_body=c["pick_kind"], version=c["pick_prompt"])
+            cands = [[pool[b]] + [i for i in lst if i != pool[b]] for lst, pool, b in zip(cands, pools, picks)]
         if c["dedup"]:  # Top-5에 같은 내용이 두 번 들어가지 않게: 앞 순위와 70% 이상 겹치면 건너뛰고 다음 후보로
             new = []
             for lst in cands:
