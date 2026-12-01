@@ -31,6 +31,7 @@ venv/
 .claude/
 !steps/s10_rewrite/submission.json
 !steps/s11b_llm_pick10/submission.json
+!steps/s16b_pick_prompt_v2/submission.json
 
 # 평가셋 B 채점 결과·실패 분석 결과 (다시 만들 수 있고 약관 문장이 많이 들어 있음)
 local_eval/results_*/
