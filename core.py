@@ -24,6 +24,7 @@ config 키 (기본값 = baseline과 같은 구성)
                all=특약 상관없이, same_contract=같은 특약 안에서만 (다른 특약의 같은 조항은 남김)
   rewrite      False | True : 1차 후보를 찾을 때 질문 + Haiku가 약관 말투로 풀어 쓴 문장으로 검색 (s10). 리랭커는 원래 질문
   llm_pick     0 | N : 리랭커 상위 N개를 Haiku에게 보여주고 질문에 직접 답하는 조각 하나를 골라 1위로 (s11)
+  pick_kind    False | True : Haiku에게 조각 종류 라벨(약관 본문 / 안내 자료 / 예시 그림 설명)을 보여주고 본문 우선 규칙 추가 (s12)
 """
 import bisect
 import json
@@ -41,7 +42,7 @@ TOP_K, MAX_CHARS, MAX_BYTES = 5, 500, 3 * 1024 * 1024
 EMBED_BATCH = 4  # 임베딩 한 번에 처리하는 개수 (큰 모델에서 메모리 부족을 피하려고 16 → 4)
 
 DEFAULT = {"drop_pages": False, "table": None, "chunker": "page", "merge_small": 0, "strip_footer": False, "prefix": False, "embed_model": "intfloat/multilingual-e5-small",
-           "retriever": "vector", "bm25_weight": 1.0, "rider_boost": False, "rerank": None, "rerank_n": 20, "dedup": None, "rewrite": False, "llm_pick": 0}
+           "retriever": "vector", "bm25_weight": 1.0, "rider_boost": False, "rerank": None, "rerank_n": 20, "dedup": None, "rewrite": False, "llm_pick": 0, "pick_kind": False}
 
 
 # ---------------- 1. 파싱 (한 번만 하고 저장) ----------------
@@ -386,14 +387,33 @@ PICK_SCHEMA = {"type": "object", "properties": {"best": {"type": "integer"}}, "r
                "additionalProperties": False}
 
 
-def llm_pick_best(items: list[tuple[str, list[str]]]) -> list[int]:
-    """(질문, 후보 조각 글 목록)마다 Haiku가 '직접 답하는' 조각 번호(0부터)를 고른다. cache/llm_pick.json에 저장해 재사용."""
+FRONT_MATTER = {"약관 가이드북", "약관 요약서", "주요보험용어 해설", "가입부터 지급까지 쉽게 찾기!"}
+PREFER_BODY_RULE = ("\n- 같은 내용이 '약관 본문' 조각과 '안내 자료(가이드북·요약서·용어해설)'나 '예시 그림 설명' 조각에 함께 있으면, "
+                    "'약관 본문' 조각을 고릅니다.")
+
+
+def kind_label(r: dict) -> str:
+    """Haiku에게만 보여주는 라벨: 어느 계약의 어떤 종류의 글인지 (약관 본문 / 안내 자료 / 예시 그림 설명)"""
+    sec = sections().get(r["page"], "")
+    if sec in FRONT_MATTER:
+        kind = f"안내 자료: {sec}"
+    elif "Start of picture text" in r["text"] or "지급예시" in r["text"][:80]:
+        kind = "예시 그림 설명"
+    else:
+        kind = "약관 본문"
+    return f"[{r['contract']} › {kind}] "
+
+
+def llm_pick_best(items: list[tuple[str, list[str]]], prefer_body: bool = False) -> list[int]:
+    """(질문, 후보 조각 글 목록)마다 Haiku가 '직접 답하는' 조각 번호(0부터)를 고른다. cache/llm_pick.json에 저장해 재사용.
+    prefer_body=True면 '본문 조항 우선' 규칙을 추가 (s12)."""
+    system = PICK_SYSTEM + (PREFER_BODY_RULE if prefer_body else "")
     import hashlib
     import os
     from concurrent.futures import ThreadPoolExecutor
     cfile = CACHE / "llm_pick.json"
     cache = json.loads(cfile.read_text(encoding="utf-8")) if cfile.exists() else {}
-    keyf = lambda q, ps: hashlib.sha1((REWRITE_MODEL + "|" + q + "\n" + "\n<>\n".join(ps)).encode("utf-8")).hexdigest()[:20]  # noqa: E731
+    keyf = lambda q, ps: hashlib.sha1((REWRITE_MODEL + ("|body" if prefer_body else "") + "|" + q + "\n" + "\n<>\n".join(ps)).encode("utf-8")).hexdigest()[:20]  # noqa: E731
     keys = [keyf(q, ps) for q, ps in items]
     todo = [(k, q, ps) for k, (q, ps) in zip(keys, items) if k not in cache]
     if todo:
@@ -408,7 +428,7 @@ def llm_pick_best(items: list[tuple[str, list[str]]]) -> list[int]:
             msg = f"<question>{q}</question>\n" + "\n".join(f'<passage n="{i + 1}">\n{p}\n</passage>' for i, p in enumerate(ps))
             for _ in range(3):
                 try:
-                    r = client.messages.create(model=REWRITE_MODEL, max_tokens=200, system=PICK_SYSTEM,
+                    r = client.messages.create(model=REWRITE_MODEL, max_tokens=200, system=system,
                                                output_config={"format": {"type": "json_schema", "schema": PICK_SCHEMA}},
                                                messages=[{"role": "user", "content": msg}])
                     b = json.loads(next(x.text for x in r.content if x.type == "text"))["best"] - 1
@@ -555,7 +575,9 @@ class Pipeline:
             cands = new
         if c["llm_pick"]:  # Haiku가 상위 N개 중 '직접 답하는' 조각을 골라 1위로 (나머지 순서는 그대로)
             N = c["llm_pick"]
-            picks = llm_pick_best([(q, [index_text(self.rows[i], c) for i in lst[:N]]) for q, lst in zip(qs, cands)])
+            label = (lambda r: kind_label(r) + r["text"]) if c["pick_kind"] else (lambda r: index_text(r, c))
+            picks = llm_pick_best([(q, [label(self.rows[i]) for i in lst[:N]]) for q, lst in zip(qs, cands)],
+                                  prefer_body=c["pick_kind"])
             cands = [[lst[b]] + [i for k, i in enumerate(lst) if k != b] for lst, b in zip(cands, picks)]
         if c["dedup"]:  # Top-5에 같은 내용이 두 번 들어가지 않게: 앞 순위와 70% 이상 겹치면 건너뛰고 다음 후보로
             new = []
