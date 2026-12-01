@@ -29,3 +29,8 @@ __pycache__/
 venv/
 .venv/
 .claude/
+!steps/s10_rewrite/submission.json
+
+# 평가셋 B 채점 결과·실패 분석 결과 (다시 만들 수 있고 약관 문장이 많이 들어 있음)
+local_eval/results_*/
+local_eval/failures_*.json

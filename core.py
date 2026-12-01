@@ -22,6 +22,7 @@ config 키 (기본값 = baseline과 같은 구성)
   rerank_n     20 : 리랭커에 넘기는 1차 후보 수 (P2-4)
   dedup        None | "all" | "same_contract" : Top-5 중복 제거 (P3). 앞 순위와 70% 이상 겹치면 건너뜀.
                all=특약 상관없이, same_contract=같은 특약 안에서만 (다른 특약의 같은 조항은 남김)
+  rewrite      False | True : 1차 후보를 찾을 때 질문 + Haiku가 약관 말투로 풀어 쓴 문장으로 검색 (s10). 리랭커는 원래 질문
 """
 import bisect
 import json
@@ -39,7 +40,7 @@ TOP_K, MAX_CHARS, MAX_BYTES = 5, 500, 3 * 1024 * 1024
 EMBED_BATCH = 4  # 임베딩 한 번에 처리하는 개수 (큰 모델에서 메모리 부족을 피하려고 16 → 4)
 
 DEFAULT = {"drop_pages": False, "table": None, "chunker": "page", "merge_small": 0, "strip_footer": False, "prefix": False, "embed_model": "intfloat/multilingual-e5-small",
-           "retriever": "vector", "bm25_weight": 1.0, "rider_boost": False, "rerank": None, "rerank_n": 20, "dedup": None}
+           "retriever": "vector", "bm25_weight": 1.0, "rider_boost": False, "rerank": None, "rerank_n": 20, "dedup": None, "rewrite": False}
 
 
 # ---------------- 1. 파싱 (한 번만 하고 저장) ----------------
@@ -328,6 +329,50 @@ def overlap(a: str, b: str) -> float:
     return max(cov(ga, gb), cov(gb, ga))
 
 
+# ---------------- 2-2. 질문을 약관 말투로 풀어 쓰기 (s10) ----------------
+REWRITE_MODEL = "claude-haiku-5-5"
+REWRITE_SYSTEM = """당신은 치아보험 약관 검색을 돕는 사람입니다.
+고객의 질문 <question>을 보험 약관에 실제로 쓰일 법한 표현으로 풀어 쓴 검색용 문장을 만드세요.
+- 고객의 일상어를 약관 용어로 바꿉니다. 예) 보험 담보로 돈 빌리기 → 보험계약대출, 보험료 밀렸다고 연락 → 보험료 납입최고(독촉),
+  끊긴 보험 다시 살리기 → 계약의 부활(효력회복), 이빨에 씌우는 치료 → 크라운치료, 돌려받는 돈 → 해약환급금
+- 질문에 특약 이름이나 단서(크라운, 임플란트 등)가 있으면 그대로 유지합니다. 없으면 특약 이름을 지어내지 않습니다.
+- 답을 추측하거나 숫자·기간을 지어내지 않습니다. 질문이 묻는 내용만 약관 말투로 바꿉니다.
+- 한두 문장, 100자 안팎. 문장만 출력합니다."""
+
+
+def rewrite_queries(qs: list[str]) -> list[str]:
+    """질문마다 약관 말투 검색 문장을 만든다. 같은 질문은 cache/rewrite.json에서 재사용 (API 키는 .env의 CLAUDE_API_KEY)"""
+    import hashlib
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+    cfile = CACHE / "rewrite.json"
+    cache = json.loads(cfile.read_text(encoding="utf-8")) if cfile.exists() else {}
+    key = lambda q: hashlib.sha1((REWRITE_MODEL + "|" + q).encode("utf-8")).hexdigest()[:20]  # noqa: E731
+    todo = sorted({q for q in qs if key(q) not in cache})
+    if todo:
+        import anthropic
+        from dotenv import load_dotenv
+        load_dotenv(ROOT / ".env")
+        load_dotenv(ROOT.parent.parent / ".env")
+        client = anthropic.Anthropic(api_key=os.getenv("CLAUDE_API_KEY") or os.getenv("ANTHROPIC_API_KEY"))
+
+        def one(q):
+            for _ in range(3):
+                try:
+                    r = client.messages.create(model=REWRITE_MODEL, max_tokens=400, system=REWRITE_SYSTEM,
+                                               messages=[{"role": "user", "content": f"<question>{q}</question>"}])
+                    return next(b.text for b in r.content if b.type == "text").strip()
+                except Exception:  # noqa: BLE001
+                    continue
+            return ""
+        with ThreadPoolExecutor(8) as pool:
+            for q, rw in zip(todo, pool.map(one, todo)):
+                cache[key(q)] = rw
+        cfile.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+        print(f"  질문 풀어 쓰기: 새로 {len(todo)}개 (빈 결과 {sum(not cache[key(q)] for q in todo)}개)", flush=True)
+    return [cache[key(q)] for q in qs]
+
+
 # ---------------- 3. 검색기 ----------------
 @lru_cache(maxsize=4)
 def embedder(name: str):
@@ -415,7 +460,10 @@ class Pipeline:
         n = max(TOP_K, c["rerank_n"] if c["rerank"] else TOP_K)
         if c["rider_boost"]:
             n = max(n, 30)
-        cands = self.candidates(qs, n)
+        if c["rewrite"]:  # 1차 후보 찾기에만: 원래 질문 + 약관 말투로 풀어 쓴 문장 (리랭커는 원래 질문으로)
+            cands = self.candidates([q + " " + rw for q, rw in zip(qs, rewrite_queries(qs))], n)
+        else:
+            cands = self.candidates(qs, n)
         if c["rider_boost"]:
             new = []
             for q, lst in zip(qs, cands):

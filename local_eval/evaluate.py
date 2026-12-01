@@ -28,7 +28,11 @@ ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
 from core import contract_of as contract_of_page, rider_in_question  # noqa: E402
 
-EVAL_SET = HERE / "eval_set.json"
+EVAL_SET = HERE / "eval_set.json"  # 평가셋 A (기본)
+# 평가셋 고르기 (--set A/B). 평가셋은 '연습 문제'이고, 검색 시스템의 버전(sNN)과는 별개다.
+#   A = eval_set.json   122문항 (Haiku 생성 + 표 문제). 질문에 약관 단어가 많아 쉬운 편
+#   B = eval_set_B.json 100문항 (일상어로 바꿔 말한 어려운 문제, 특약 단서 21%)
+EVAL_SETS = {"A": HERE / "eval_set.json", "B": HERE / "eval_set_B.json"}
 K, MAX_CHARS, THRESHOLD = 5, 500, 0.7
 
 
@@ -104,10 +108,16 @@ def load_search(run_dir: Path):
 def main():
     if len(sys.argv) < 2:
         sys.exit("사용법: evaluate.py <run 폴더 이름> [메모]")
-    run = Path(sys.argv[1]).name
-    note = " ".join(sys.argv[2:])
-    run_dir = (ROOT / sys.argv[1]).resolve()
-    items = json.loads(EVAL_SET.read_text(encoding="utf-8"))["items"]
+    args = sys.argv[1:]
+    which = "A"
+    if "--set" in args:
+        k = args.index("--set")
+        which = args[k + 1].upper()
+        del args[k:k + 2]
+    run = Path(args[0]).name
+    note = " ".join(args[1:])
+    run_dir = (ROOT / args[0]).resolve()
+    items = json.loads(EVAL_SETS[which].read_text(encoding="utf-8"))["items"]
 
     search_all = load_search(run_dir)
     cwd = os.getcwd()
@@ -142,7 +152,7 @@ def main():
         by_group["특약 질문"] = scores(rider_rows)
     wrong_rider = sum(1 for r in rows if r["rank"] is None and r["text_only_rank"])
 
-    print(f"\n[{run}] 연습 채점 결과 ({len(rows)}문항)")
+    print(f"\n[{run}] 연습 채점 결과 — 평가셋 {which} ({len(rows)}문항)")
     print(f"  MRR@5 {total['MRR@5']:.4f} | Hit@1 {total['Hit@1']:.2f} | Hit@5 {total['Hit@5']:.2f}")
     print(f"  못 찾은 문제 {sum(r['rank'] is None for r in rows)}개 중 '글은 맞는데 질문이 가리킨 특약이 아닌 곳' {wrong_rider}개")
     print(f"  [대회 비율 보정] MRR@5 {wtd['MRR@5']:.4f} | Hit@1 {wtd['Hit@1']:.2f} | Hit@5 {wtd['Hit@5']:.2f}")
@@ -155,15 +165,15 @@ def main():
     for c, s in by_contract.items():
         print(f"    {c[:28]:28s} n={s['n']:3d}  MRR@5 {s['MRR@5']:.3f}  Hit@5 {s['Hit@5']:.2f}")
 
-    out_dir = HERE / "results"
+    out_dir = HERE / ("results" if which == "A" else f"results_{which}")
     out_dir.mkdir(exist_ok=True)
     (out_dir / f"{run}.json").write_text(json.dumps(
         {"run": run, "note": note, "summary": total, "weighted": wtd, "by_type": by_type, "by_contract": by_contract, "by_group": by_group,
          "wrong_rider": wrong_rider, "rows": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
 
-    log = HERE / "runs.md"
+    log = HERE / ("runs.md" if which == "A" else f"runs_{which}.md")
     if not log.exists():
-        log.write_text("# Run 기록표 (연습 채점)\n\n| 날짜 | 단계 | 바꾼 것 | MRR@5 | 보정 MRR@5 | Hit@1 | Hit@5 | 대회 점수 |\n"
+        log.write_text(f"# Run 기록표 (연습 채점 — 평가셋 {which})\n\n| 날짜 | 단계 | 바꾼 것 | MRR@5 | 보정 MRR@5 | Hit@1 | Hit@5 | 대회 점수 |\n"
                        "|---|---|---|---|---|---|---|---|\n", encoding="utf-8")
     with log.open("a", encoding="utf-8") as f:
         f.write(f"| {datetime.date.today()} | {run} | {note} | {total['MRR@5']:.4f} | {wtd['MRR@5']:.4f} | "

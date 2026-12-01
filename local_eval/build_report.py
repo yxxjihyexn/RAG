@@ -78,14 +78,14 @@ PLAN = [
      "what": "하이브리드 후보 20개를 다국어 크로스인코더 mmarco-mMiniLMv2(약 1.2억)로 다시 순위. 리랭커도 [특약명] 라벨이 붙은 글을 읽음.",
      "why": "Hit@5 0.95인데 Hit@1 0.74 — 정답이 5위 안엔 있는데 1위가 아닌 경우가 많다. 리랭커는 질문과 조각을 같이 읽어 순서를 바로잡는다(서류 심사 → 면접).",
      "result": "보정 +0.022 (0.828 → 0.850), Hit@1 0.74 → 0.80, 일상 표현 0.645 → 0.711. Hit@5는 0.95 → 0.92로 조금 내림. 3분."},
-    {"id": "s07b", "dir": "s07b_rerank_bge", "part": "PART 2 검색", "item": "리랭킹 ② 큰 리랭커 (bge-reranker-v2-m3)", "state": "adopted",
+    {"id": "s07b", "dir": "s07b_rerank_bge", "part": "PART 2 검색", "item": "리랭킹 ② 큰 리랭커 (bge-reranker-v2-m3) · 후보 20개", "state": "adopted",
      "what": "같은 후보 20개를 bge-reranker-v2-m3(약 5.7억)로 다시 순위.",
      "why": "더 큰 리랭커가 순서를 얼마나 더 잘 바로잡는지 확인.",
      "result": "보정 +0.056 (0.828 → 0.884), Hit@1 0.74 → 0.85. s07a보다 +0.034. 단 28.5분 — 대회 질문 250개면 약 1시간."},
-    {"id": "s08a", "dir": "s08a_rerank10", "part": "PART 2 검색", "item": "후보 수 ① 리랭커 후보 10개", "state": "adopted",
+    {"id": "s08a", "dir": "s08a_rerank10", "part": "PART 2 검색", "item": "후보 수 ① 리랭커 후보 10개", "state": "rejected",
      "what": "리랭커에 넘기는 하이브리드 후보를 20개 → 10개로 줄임.",
      "why": "큰 리랭커가 너무 느림(250문항 약 1시간). Hit@5가 0.93이라 정답이 10위 밖에 있는 경우는 드물 것이라는 가설.",
-     "result": "보정 0.889 — s07b(20개, 0.884)와 같은 수준이면서 리랭커 계산은 절반. ★ 3차 제출(PART 2 완료): 대회 MRR@5 0.8431 (s05c 0.7455 대비 +0.098, 14위/18)."},
+     "result": "평가셋 A 보정 0.889로 20개(0.884)와 같아 채택했었음. ★ 3차 제출: 대회 0.8431. → 그러나 어려운 평가셋 B로 재확인하니 10개 0.506 / 20개 0.567 — 정답의 23%가 11~30위라 10개로는 놓침. 20개(s07b)로 되돌림."},
     {"id": "s08b", "dir": "s08b_rerank30", "part": "PART 2 검색", "item": "후보 수 ② 리랭커 후보 30개", "state": "rejected",
      "what": "리랭커 후보 20개 → 30개.",
      "why": "21~30위에 있던 정답까지 1위로 끌어올릴 수 있는지 확인.",
@@ -98,7 +98,13 @@ PLAN = [
      "what": "s09a와 같되, 같은 특약 안의 중복만 지우고 다른 특약의 같은 조항은 남김.",
      "why": "특약을 지정한 질문은 그 특약 조항만 정답 → 다른 특약 조각이 앞에 있을 때 맞는 특약의 조각을 중복으로 지우면 정답을 버리게 된다.",
      "result": "보정 0.888 (−0.001), 사실상 변화 없음."},
+    {"id": "s10", "part": "체크리스트 이후 (실패 분석)", "item": "질문을 약관 말투로 풀어 써서 검색", "dir": "s10_rewrite", "state": "adopted",
+     "what": "Haiku가 고객 질문을 약관 용어로 풀어 쓴 문장(예: '보험 담보로 돈 빌리기' → '보험계약대출')을 만들고, 1차 후보 검색에 원래 질문과 함께 씀. 리랭커는 원래 질문 그대로. 정답은 보지 않고 질문만 보고 만듦.",
+     "why": "평가셋 B 실패 분석: 일상어 질문에서 정답이 리랭커 후보 밖(11~30위)으로 밀리거나 비슷한 조항에 1위를 뺏김. 말이 달라서 못 찾는 문제를 줄이려는 것.",
+     "result": "기준(후보 20개 s07b) 대비 평가셋 A 보정 0.884 → 0.888, 평가셋 B 0.567 → 0.575. 두 평가셋 모두 Hit@5가 오름(A 0.927 → 0.944, B 0.74 → 0.80) — 정답을 5위 안에 넣는 경우가 늘었지만 1위로 올리는 건 아직. 둘 다 나빠지지 않아 채택."},
 ]
+# 지금 진행 중인 작업 (페이지 맨 위 노란 표시)
+NOW_TEXT = "지금: s10(후보 20개 + 질문 재작성) 제출 파일 만드는 중 (약 30~45분) → 대회 제출로 확인"
 ALWAYS = [  # 단계와 상관없이 계속 지키는 것 (PART 3)
     ("본인만의 평가 데이터를 다양하게", "done", "s02 전에 표 문제 22개 추가 → 122문항. s04부터 '특약 질문 54개'(정답이 특약에 있고 질문에 그 특약 단서가 있는 문제) 점수를 따로 봄"),
     ("자체 평가로 확실히 개선된 뒤 제출", "done", "PART 1을 마치고 첫 제출(s04a): 연습 +0.20 / 대회 +0.069. 방향은 맞지만 연습이 효과를 부풀림"),
@@ -166,7 +172,65 @@ def main():
     log_rows = [l for l in log.splitlines() if l.startswith("| 20")]
     log_html = "".join("<tr>" + "".join(f"<td>{e(c.strip())}</td>" for c in l.strip().strip("|").split("|")) + "</tr>" for l in log_rows)
 
-    head_now = f"지금: {nxt['id']} {nxt['item']} — {STATE[nxt['state']]}" if nxt else "모든 단계 완료"
+    head_now = NOW_TEXT
+
+    # ── 평가셋 A·B와 실제 대회 점수 비교 (A = 쉬운 연습 문제, B = 일상어로 바꿔 말한 어려운 문제) ──
+    def load_set(d, name):
+        f = HERE / d / f"{name}.json"
+        return json.loads(f.read_text(encoding="utf-8")) if f.exists() else None
+    SUBMITTED = [("s00_baseline", "baseline", 0.5321), ("s04a_meta_contract", "1차 s04a (PART 1)", 0.6014),
+                 ("s05c_bge_m3", "2차 s05c (bge-m3)", 0.7455), ("s08a_rerank10", "3차 s08a (BM25+리랭커)", 0.8431)]
+    calib, prev = [], None
+    for name, label, real in SUBMITTED:
+        a, b = load_set("results", name), load_set("results_B", name)
+        av = a["weighted"]["MRR@5"] if a else None
+        bv = b["summary"]["MRR@5"] if b else None
+        cell = lambda v, p: "—" if v is None else (f"{v:.3f}" + (f' <small>({v - p:+.3f})</small>' if p is not None else ""))  # noqa: E731
+        calib.append(f'<tr><td data-l="버전"><b>{e(label)}</b></td><td data-l="대회 실제" class="n">{cell(real, prev[0] if prev else None)}</td>'
+                     f'<td data-l="평가셋 A (보정)" class="n">{cell(av, prev[1] if prev else None)}</td>'
+                     f'<td data-l="평가셋 B" class="n">{cell(bv, prev[2] if prev else None)}</td></tr>')
+        prev = (real, av, bv)
+    # 리랭커 후보 수를 평가셋 B로 재확인
+    rr = []
+    for name, k in (("s08a_rerank10", 10), ("s07b_rerank_bge", 20), ("s08b_rerank30", 30)):
+        a, b = load_set("results", name), load_set("results_B", name)
+        rr.append(f'<tr><td data-l="후보 수"><b>{k}개</b></td><td data-l="평가셋 A (보정)" class="n">{a["weighted"]["MRR@5"]:.3f}</td>'
+                  f'<td data-l="평가셋 B" class="n">{(f"{b["summary"]["MRR@5"]:.3f}" if b else "채점 중")}</td></tr>')
+    # 평가셋 B 실패 분석 (s08a)
+    fb = HERE / "failures_B_s08a_rerank10.json"
+    fail_rows = ""
+    if fb.exists():
+        import collections
+        fl = json.loads(fb.read_text(encoding="utf-8"))
+        cnt = collections.Counter(x["why"][:1] for x in fl)
+        label = {"C": ("리랭커 후보(10개) 밖", "정답이 1차 검색 11~30위에 있었는데 리랭커에 10개만 넘겨 기회가 없었음"),
+                 "E": ("후보 안, 2~5위", "리랭커가 같은 특약 안의 비슷한 조항을 1위로 올림"),
+                 "D": ("리랭커가 5위 밖으로", "후보 10개 안에 있었지만 리랭커가 6위 이하로 내림"),
+                 "B": ("1차 후보 100위 밖", "검색이 정답을 아예 못 찾음"),
+                 "A": ("정답 조각 없음", "근거 문단이 조각 하나에 70% 이상 담기지 않음")}
+        fail_rows = "".join(f'<tr><td data-l="원인"><b>{e(label[k][0])}</b></td><td data-l="문제 수" class="n">{cnt[k]}</td><td data-l="뜻">{e(label[k][1])}</td></tr>'
+                            for k in "CEDBA" if cnt[k])
+        n_fail = len(fl)
+    else:
+        n_fail = 0
+    eval_section = f"""
+<section class="band" style="background:var(--ys)"><div class="wrap">
+ <h2>체크리스트 이후: 평가셋을 실제 대회처럼 바꿈 (평가셋 A → B)</h2>
+ <p class="sub" style="color:var(--ink)"><b>평가셋 = 우리가 만든 연습 문제(모의고사)</b>이고, <b>검색 시스템의 버전(sNN) = 시험 보는 학생</b>이다. 둘은 별개.
+ 평가셋 A는 질문에 약관 단어가 그대로 많이 들어가 쉬웠다 (질문 단어가 1위 조각에 그대로 있는 비율: 대회 0.50 · A 0.67 · A의 특약 단서 없는 질문 0.82).
+ 그래서 고객 말투로 바꿔 말한 어려운 문제 100개(평가셋 B, 특약 단서 21%)를 새로 만들고, 대회에 제출했던 4개 버전을 다시 채점해 실제 점수와 비교했다.</p>
+ <div class="two2">
+  <div><h3>제출한 버전을 A·B로 다시 채점 (괄호 = 직전 대비 오른 폭)</h3>
+   <div class="scroll"><table class="stack"><thead><tr><th>버전</th><th>대회 실제</th><th>평가셋 A (보정)</th><th>평가셋 B</th></tr></thead><tbody>{''.join(calib)}</tbody></table></div>
+   <p class="sub" style="color:var(--ink);margin-top:10px">B는 '뜻 이해'의 효과(모델 교체)를, A는 '단어 일치'의 효과(BM25)를 실제에 가깝게 보여준다. 실제 대회는 그 중간 →
+   앞으로는 <b>A와 B 둘 다에서 나빠지지 않고 한쪽 이상에서 오르면 채택</b>.</p></div>
+  <div><h3>평가셋 B 실패 분석 (s08a, 1위를 못 맞힌 {n_fail}/100)</h3>
+   <div class="scroll"><table class="stack"><thead><tr><th>원인</th><th>문제 수</th><th>뜻</th></tr></thead><tbody>{fail_rows}</tbody></table></div>
+   <h3 style="margin-top:18px">리랭커 후보 수를 B로 다시 확인</h3>
+   <p class="sub" style="color:var(--ink)">s08에서 '후보 10·20·30개 점수가 같다'며 10개를 골랐지만 그건 쉬운 A로 잰 결과. B에서는 정답의 23%가 11~30위에 있다. → <b>B에서 20개가 +0.061, A는 그대로 → 20개(s07b)로 되돌림.</b> 쉬운 모의고사로 내린 결정을 어려운 모의고사가 바로잡은 사례.</p>
+   <div class="scroll"><table class="stack"><thead><tr><th>후보 수</th><th>평가셋 A (보정)</th><th>평가셋 B</th></tr></thead><tbody>{''.join(rr)}</tbody></table></div></div>
+ </div>
+</div></section>"""
     now = datetime.datetime.now().strftime("%m월 %d일 %H:%M")
     page = f"""<title>RAG 대회 실험 현황</title>
 <meta name="claude:viewport-fit-sides" content="cover">
@@ -223,6 +287,9 @@ h2{{font-size:22px;line-height:1.3;margin:0 0 6px}}h3{{font-size:18px;margin:4px
 table{{border-collapse:collapse;width:100%;font-size:14px}}
 th,td{{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}}
 thead th{{font-size:13px;color:var(--mute);font-weight:600;border-bottom:1px solid var(--ink)}}
+.two2{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:32px;margin-top:16px}}
+@media(max-width:900px){{.two2{{grid-template-columns:1fr}}}}
+td small{{color:var(--mute);font-weight:400}}
 .foot{{color:var(--mute);font-size:13px;border-top:1px solid var(--line)}}
 @media(max-width:900px){{.top{{grid-template-columns:1fr}}.cards{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}
 @media(max-width:600px){{.cards{{grid-template-columns:1fr}}.bar{{grid-template-columns:minmax(0,1fr) 50px 52px 76px;row-gap:4px}}.bl{{grid-column:1/-1}}table{{font-size:13px}}th,td{{padding:6px 4px}}.stack thead{{display:none}}.stack tr{{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}}.stack td{{display:flex;justify-content:space-between;gap:12px;border:0;padding:2px 0}}.stack td::before{{content:attr(data-l);color:var(--mute);flex:none}}}}
@@ -240,9 +307,10 @@ thead th{{font-size:13px;color:var(--mute);font-weight:600;border-bottom:1px sol
   <div class="fg g"><div class="num">{LEADERBOARD_MINE[0]:.3f}</div><small>대회 제출 최고 ({LEADERBOARD_MINE[1]})<br>baseline {LEADERBOARD_BASE:.3f} · {LEADERBOARD_MINE[2]}</small></div>
  </div>
 </div></header>
+{eval_section}
 
 <section class="band chart"><div class="wrap">
- <div class="chead"><h2>단계별 MRR@5 (연습 채점)</h2><span class="legend"><i></i>세로선 = baseline {bm:.3f} · 변화는 직전 채택 단계 대비 · 연습 점수는 실제보다 약 2배 크게 오름</span></div>
+ <div class="chead"><h2>체크리스트 단계별 MRR@5 (평가셋 A)</h2><span class="legend"><i></i>세로선 = baseline {bm:.3f} · 변화는 직전 채택 단계 대비 · 이 막대는 평가셋 A(쉬운 연습 문제) 점수</span></div>
  {''.join(rows)}
 </div></section>
 
