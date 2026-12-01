@@ -15,11 +15,12 @@
 | 2차 | 임베딩 모델 e5-small → bge-m3 | 0.7455 | 0.644 | 0.904 |
 | 3차 | BM25 하이브리드 + 리랭커(bge-reranker-v2-m3, 후보 10개) | 0.8431 | 0.788 | 0.912 |
 | 4차 | 리랭커 후보 20개 + 질문 재작성 (체크리스트 이후, 실패 분석으로 찾은 개선) | 0.8807 | 0.816 | 0.976 |
-| **5차 (현재 최종)** | Haiku로 최종 1위 고르기 (리랭커 상위 10개 중 질문에 직접 답하는 조각) | **0.9336** | **0.904** | **0.976** |
+| 5차 | Haiku로 최종 1위 고르기 (리랭커 상위 10개 중 질문에 직접 답하는 조각) | 0.9336 | 0.904 | 0.976 |
+| **7차 (현재 최종)** | 리랭커 순위 + 1차 검색 순위(0.5) · Haiku가 후보마다 답 여부를 판단한 뒤 고르기 | **0.9531** | **0.936** | **0.976** |
 
 단계별 변경 내용과 점수는 [Run 기록표](local_eval/runs.md), 왜 그렇게 판단했는지는 [실험설명.md](실험설명.md)에 있습니다.
 
-## 최종 파이프라인 (`steps/s11b_llm_pick10`)
+## 최종 파이프라인 (`steps/s16b_pick_prompt_v2`)
 
 ```
 약관 PDF
@@ -30,8 +31,8 @@
            벡터: BAAI/bge-m3  /  키워드: BM25 (Kiwi 형태소 + '제11조' 같은 조항 번호를 한 단어로)
  → ⑤ 질문 재작성: Claude Haiku 5.5가 고객 질문을 약관 말투로 풀어 쓴 문장을 만들어 원래 질문에 덧붙임 (1차 검색에만)
  → ⑥ 검색: 벡터 상위 50 + BM25 상위 50을 순위로 합침 (RRF)
- → ⑦ 리랭킹: 상위 20개를 BAAI/bge-reranker-v2-m3로 다시 순위(원래 질문 기준)
- → ⑧ 최종 1위 고르기: 리랭커 상위 10개를 Claude Haiku 5.5가 읽고 질문에 직접 답하는 조각을 1위로 → Top-5 제출
+ → ⑦ 리랭킹: 상위 20개를 BAAI/bge-reranker-v2-m3로 다시 순위(원래 질문 기준), 1차 검색 순위를 0.5 비중으로 함께 반영
+ → ⑧ 최종 1위 고르기: 상위 10개를 Claude Haiku 5.5가 하나씩 답 여부(yes·partial·no)를 판단한 뒤, 직접 답하는 조각을 1위로 → Top-5 제출
 ```
 
 | 단계 | 체크리스트 항목 | 바꾼 것 | 연습 점수 변화 (대회 비율 보정) |
@@ -48,15 +49,18 @@
 | (s09) | Top-5 중복 제거 | 시험했지만 효과 없어 채택 안 함 | ±0.000 |
 | s10 | (체크리스트 이후) 질문 재작성 | 평가셋 B 실패 분석: 일상어 질문을 못 찾음 → 약관 말투로 풀어 쓴 문장을 함께 검색 | A +0.004 · B +0.008, 양쪽 Hit@5 상승 |
 | s11b | (체크리스트 이후) Haiku로 최종 1위 고르기 | 실패 분석: 정답이 5위 안인데 1위가 아님 → 리랭커 상위 10개 중 질문에 직접 답하는 조각을 Haiku가 골라 1위로 | A +0.011 · B +0.149 |
+| s15c | (5위 밖 분석) 리랭커 순위 + 1차 검색 순위(0.5) | 리랭커가 1차 검색 상위 정답을 5위 밖으로 밀어냄 → 두 순위를 함께 반영 | A +0.021 · B +0.038 |
+| s16b | (1위 실패 분석) Haiku가 판단 후 고르기 | Haiku가 잘린 조각·다른 특약 조각을 고름 → 후보마다 답 여부를 먼저 판단 | A +0.025 · B +0.025 |
+| (s12·s13·s14·s15a·s16a·s17) | 시험했지만 되돌림 | 본문 우선, Haiku 후보 20개, 두 번 물어 일치, 따로 검색, 특약 규칙 강제, 항·호 경계 청킹 | 실험설명.md 참고 |
 
 ## 폴더 구조
 
 | 위치 | 내용 |
 |---|---|
 | `core.py` | 실험 공통 코드. 설정(config)만 바꿔서 파이프라인을 구성 |
-| `steps/sNN_*/pipeline.py` | 단계별 누적 설정. **최종은 `steps/s11b_llm_pick10`** |
+| `steps/sNN_*/pipeline.py` | 단계별 누적 설정. **최종은 `steps/s16b_pick_prompt_v2`** |
 | `steps/s00_baseline/` | 대회에서 받은 공식 baseline 코드 (`baseline.py`, README) |
-| `steps/s11b_llm_pick10/submission.json` | 최종 제출 파일 (5차). `steps/s10_rewrite`·`steps/s08a_rerank10`의 submission.json = 4차·3차 제출본 |
+| `steps/s16b_pick_prompt_v2/submission.json` | 최종 제출 파일 (7차). `steps/s11b_llm_pick10` = 5차. `steps/s10_rewrite`·`steps/s08a_rerank10`의 submission.json = 4차·3차 제출본 |
 | `local_eval/` | 연습 채점기: 평가셋 A(`eval_set.json`, 122문항) · 평가셋 B(`eval_set_B.json`, 일상어로 바꿔 말한 어려운 100문항), 채점(`evaluate.py`), 실패 분석(`analyze_failures.py`), Run 기록표(`runs.md`, `runs_B.md`) |
 | `실험설명.md` | 단계마다 무엇을, 왜 했고, 결과를 어떻게 해석했는지 |
 
@@ -82,19 +86,19 @@ venv\Scripts\python.exe -m pip install -r requirements.txt
 ### 3. 최종 제출 파일 만들기
 
 ```powershell
-venv\Scripts\python.exe steps\s11b_llm_pick10\pipeline.py
+venv\Scripts\python.exe steps\s16b_pick_prompt_v2\pipeline.py
 ```
 
 **질문 재작성과 최종 1위 고르기에 Claude API를 쓰므로 `.env`에 `CLAUDE_API_KEY`가 필요합니다** (`.env.example`을 `.env`로 복사해 채우기). 만든 결과는 `cache/rewrite.json`, `cache/llm_pick.json`에 저장돼 다시 호출하지 않습니다.
 
-→ `steps/s11b_llm_pick10/submission.json` 생성 + 형식 검사(질문 250개 · 질문당 5개 · 500자 이하 · 3MB 이하).
+→ `steps/s16b_pick_prompt_v2/submission.json` 생성 + 형식 검사(질문 250개 · 질문당 5개 · 500자 이하 · 3MB 이하).
 CPU 기준 처음 실행 시 약 40분(파싱·임베딩·리랭킹). 계산 결과는 `cache/`에 저장돼 다시 실행하면 빨라집니다.
 
 ### 4. 연습 채점 (선택)
 
 ```powershell
-venv\Scripts\python.exe local_eval\evaluate.py steps/s10_rewrite "메모"            # 평가셋 A
-venv\Scripts\python.exe local_eval\evaluate.py steps/s10_rewrite --set B "메모"    # 평가셋 B
+venv\Scripts\python.exe local_eval\evaluate.py steps/s16b_pick_prompt_v2 "메모"            # 평가셋 A
+venv\Scripts\python.exe local_eval\evaluate.py steps/s16b_pick_prompt_v2 --set B "메모"    # 평가셋 B
 ```
 
 → 연습 문제 122개를 대회와 같은 방식(정답 근거의 글자 2개 묶음 70% 이상 포함 시 정답)으로 채점하고 `local_eval/runs.md`에 한 줄 기록합니다.
