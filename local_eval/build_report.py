@@ -10,7 +10,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "report.html"
 LEADERBOARD_BASE = 0.5321
-LEADERBOARD_MINE = (0.8431, "s08a", "14위/18")  # 뚱이 최고 제출 (MRR@5, 단계, 순위)
+LEADERBOARD_MINE = (0.8807, "s10", "15위/18")  # 뚱이 최고 제출 (MRR@5, 단계, 순위)
 
 # 체크리스트 순서 = 진행 순서. state: adopted(채택) / rejected(되돌림) / decide(판단 대기) / now(진행 중) / todo
 PLAN = [
@@ -104,7 +104,7 @@ PLAN = [
      "result": "기준(후보 20개 s07b) 대비 평가셋 A 보정 0.884 → 0.888, 평가셋 B 0.567 → 0.575. 두 평가셋 모두 Hit@5가 오름(A 0.927 → 0.944, B 0.74 → 0.80) — 정답을 5위 안에 넣는 경우가 늘었지만 1위로 올리는 건 아직. 둘 다 나빠지지 않아 채택."},
 ]
 # 지금 진행 중인 작업 (페이지 맨 위 노란 표시)
-NOW_TEXT = "지금: s10(후보 20개 + 질문 재작성) 제출 파일 만드는 중 (약 30~45분) → 대회 제출로 확인"
+NOW_TEXT = "4차 제출 완료: 대회 0.8807 (Hit@5 0.976) · 다음: 5위 안의 정답을 1위로 올리기 (리랭커 순서)"
 ALWAYS = [  # 단계와 상관없이 계속 지키는 것 (PART 3)
     ("본인만의 평가 데이터를 다양하게", "done", "s02 전에 표 문제 22개 추가 → 122문항. s04부터 '특약 질문 54개'(정답이 특약에 있고 질문에 그 특약 단서가 있는 문제) 점수를 따로 봄"),
     ("자체 평가로 확실히 개선된 뒤 제출", "done", "PART 1을 마치고 첫 제출(s04a): 연습 +0.20 / 대회 +0.069. 방향은 맞지만 연습이 효과를 부풀림"),
@@ -179,7 +179,8 @@ def main():
         f = HERE / d / f"{name}.json"
         return json.loads(f.read_text(encoding="utf-8")) if f.exists() else None
     SUBMITTED = [("s00_baseline", "baseline", 0.5321), ("s04a_meta_contract", "1차 s04a (PART 1)", 0.6014),
-                 ("s05c_bge_m3", "2차 s05c (bge-m3)", 0.7455), ("s08a_rerank10", "3차 s08a (BM25+리랭커)", 0.8431)]
+                 ("s05c_bge_m3", "2차 s05c (bge-m3)", 0.7455), ("s08a_rerank10", "3차 s08a (BM25+리랭커)", 0.8431),
+                 ("s10_rewrite", "4차 s10 (후보 20 + 질문 재작성)", 0.8807)]
     calib, prev = [], None
     for name, label, real in SUBMITTED:
         a, b = load_set("results", name), load_set("results_B", name)
