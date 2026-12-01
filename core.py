@@ -23,6 +23,7 @@ config 키 (기본값 = baseline과 같은 구성)
   dedup        None | "all" | "same_contract" : Top-5 중복 제거 (P3). 앞 순위와 70% 이상 겹치면 건너뜀.
                all=특약 상관없이, same_contract=같은 특약 안에서만 (다른 특약의 같은 조항은 남김)
   rewrite      False | True : 1차 후보를 찾을 때 질문 + Haiku가 약관 말투로 풀어 쓴 문장으로 검색 (s10). 리랭커는 원래 질문
+  llm_pick     0 | N : 리랭커 상위 N개를 Haiku에게 보여주고 질문에 직접 답하는 조각 하나를 골라 1위로 (s11)
 """
 import bisect
 import json
@@ -40,7 +41,7 @@ TOP_K, MAX_CHARS, MAX_BYTES = 5, 500, 3 * 1024 * 1024
 EMBED_BATCH = 4  # 임베딩 한 번에 처리하는 개수 (큰 모델에서 메모리 부족을 피하려고 16 → 4)
 
 DEFAULT = {"drop_pages": False, "table": None, "chunker": "page", "merge_small": 0, "strip_footer": False, "prefix": False, "embed_model": "intfloat/multilingual-e5-small",
-           "retriever": "vector", "bm25_weight": 1.0, "rider_boost": False, "rerank": None, "rerank_n": 20, "dedup": None, "rewrite": False}
+           "retriever": "vector", "bm25_weight": 1.0, "rider_boost": False, "rerank": None, "rerank_n": 20, "dedup": None, "rewrite": False, "llm_pick": 0}
 
 
 # ---------------- 1. 파싱 (한 번만 하고 저장) ----------------
@@ -373,6 +374,56 @@ def rewrite_queries(qs: list[str]) -> list[str]:
     return [cache[key(q)] for q in qs]
 
 
+# ---------------- 2-3. Haiku로 최종 1위 고르기 (s11) ----------------
+PICK_SYSTEM = """당신은 보험 약관 검색 결과를 검토하는 사람입니다.
+<question>은 고객 질문이고, <passage n="번호">들은 검색된 약관 조각입니다 (앞의 [ ]는 그 조각이 속한 특약·구역 이름).
+질문에 '직접 답하는 내용'이 들어 있는 조각 하나의 번호를 고르세요.
+- 주제만 비슷하고 답이 없는 조각(예시 그림 설명, 목록 제목, 다른 경우를 다루는 조항)보다, 질문이 묻는 조건·숫자·기간·절차가 실제로 적힌 조각을 고릅니다.
+- 질문이 특정 특약(예: 크라운, 임플란트, 표준하체)을 가리키면 그 특약의 조각을 우선합니다. 질문에 특약 단서가 없으면 특약 이름은 따지지 않습니다.
+- 조각에 적힌 내용만으로 판단하고, 약관 바깥 지식으로 답을 추측하지 않습니다.
+- 확실히 답하는 조각이 없으면 가장 가까운 조각을 고릅니다."""
+PICK_SCHEMA = {"type": "object", "properties": {"best": {"type": "integer"}}, "required": ["best"],
+               "additionalProperties": False}
+
+
+def llm_pick_best(items: list[tuple[str, list[str]]]) -> list[int]:
+    """(질문, 후보 조각 글 목록)마다 Haiku가 '직접 답하는' 조각 번호(0부터)를 고른다. cache/llm_pick.json에 저장해 재사용."""
+    import hashlib
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+    cfile = CACHE / "llm_pick.json"
+    cache = json.loads(cfile.read_text(encoding="utf-8")) if cfile.exists() else {}
+    keyf = lambda q, ps: hashlib.sha1((REWRITE_MODEL + "|" + q + "\n" + "\n<>\n".join(ps)).encode("utf-8")).hexdigest()[:20]  # noqa: E731
+    keys = [keyf(q, ps) for q, ps in items]
+    todo = [(k, q, ps) for k, (q, ps) in zip(keys, items) if k not in cache]
+    if todo:
+        import anthropic
+        from dotenv import load_dotenv
+        load_dotenv(ROOT / ".env")
+        load_dotenv(ROOT.parent.parent / ".env")
+        client = anthropic.Anthropic(api_key=os.getenv("CLAUDE_API_KEY") or os.getenv("ANTHROPIC_API_KEY"))
+
+        def one(arg):
+            _, q, ps = arg
+            msg = f"<question>{q}</question>\n" + "\n".join(f'<passage n="{i + 1}">\n{p}\n</passage>' for i, p in enumerate(ps))
+            for _ in range(3):
+                try:
+                    r = client.messages.create(model=REWRITE_MODEL, max_tokens=200, system=PICK_SYSTEM,
+                                               output_config={"format": {"type": "json_schema", "schema": PICK_SCHEMA}},
+                                               messages=[{"role": "user", "content": msg}])
+                    b = json.loads(next(x.text for x in r.content if x.type == "text"))["best"] - 1
+                    return b if 0 <= b < len(ps) else 0
+                except Exception:  # noqa: BLE001
+                    continue
+            return 0  # 실패하면 순서를 바꾸지 않음
+        with ThreadPoolExecutor(8) as pool:
+            for (k, _, _), b in zip(todo, pool.map(one, todo)):
+                cache[k] = b
+        cfile.write_text(json.dumps(cache), encoding="utf-8")
+        print(f"  Haiku 1위 고르기: 새로 {len(todo)}개 (1위를 바꾼 것 {sum(cache[k] != 0 for k, _, _ in todo)}개)", flush=True)
+    return [cache[k] for k in keys]
+
+
 # ---------------- 3. 검색기 ----------------
 @lru_cache(maxsize=4)
 def embedder(name: str):
@@ -502,6 +553,10 @@ class Pipeline:
                     if n_new:
                         cfile.write_text(json.dumps(cache), encoding="utf-8")
             cands = new
+        if c["llm_pick"]:  # Haiku가 상위 N개 중 '직접 답하는' 조각을 골라 1위로 (나머지 순서는 그대로)
+            N = c["llm_pick"]
+            picks = llm_pick_best([(q, [index_text(self.rows[i], c) for i in lst[:N]]) for q, lst in zip(qs, cands)])
+            cands = [[lst[b]] + [i for k, i in enumerate(lst) if k != b] for lst, b in zip(cands, picks)]
         if c["dedup"]:  # Top-5에 같은 내용이 두 번 들어가지 않게: 앞 순위와 70% 이상 겹치면 건너뛰고 다음 후보로
             new = []
             for lst in cands:
