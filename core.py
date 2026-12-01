@@ -25,6 +25,7 @@ config 키 (기본값 = baseline과 같은 구성)
   rewrite      False | True : 1차 후보를 찾을 때 질문 + Haiku가 약관 말투로 풀어 쓴 문장으로 검색 (s10). 리랭커는 원래 질문
   llm_pick     0 | N : 리랭커 상위 N개를 Haiku에게 보여주고 질문에 직접 답하는 조각 하나를 골라 1위로 (s11)
   pick_kind    False | True : Haiku에게 조각 종류 라벨(약관 본문 / 안내 자료 / 예시 그림 설명)을 보여주고 본문 우선 규칙 추가 (s12)
+  llm_pick_vote None | [N1, N2] : 후보 N1개·N2개로 각각 Haiku에게 물어 둘 다 같은 조각을 고를 때만 1위로 (s14)
 """
 import bisect
 import json
@@ -42,7 +43,7 @@ TOP_K, MAX_CHARS, MAX_BYTES = 5, 500, 3 * 1024 * 1024
 EMBED_BATCH = 4  # 임베딩 한 번에 처리하는 개수 (큰 모델에서 메모리 부족을 피하려고 16 → 4)
 
 DEFAULT = {"drop_pages": False, "table": None, "chunker": "page", "merge_small": 0, "strip_footer": False, "prefix": False, "embed_model": "intfloat/multilingual-e5-small",
-           "retriever": "vector", "bm25_weight": 1.0, "rider_boost": False, "rerank": None, "rerank_n": 20, "dedup": None, "rewrite": False, "llm_pick": 0, "pick_kind": False}
+           "retriever": "vector", "bm25_weight": 1.0, "rider_boost": False, "rerank": None, "rerank_n": 20, "dedup": None, "rewrite": False, "llm_pick": 0, "pick_kind": False, "llm_pick_vote": None}
 
 
 # ---------------- 1. 파싱 (한 번만 하고 저장) ----------------
@@ -573,7 +574,17 @@ class Pipeline:
                     if n_new:
                         cfile.write_text(json.dumps(cache), encoding="utf-8")
             cands = new
-        if c["llm_pick"]:  # Haiku가 상위 N개 중 '직접 답하는' 조각을 골라 1위로 (나머지 순서는 그대로)
+        if c["llm_pick_vote"]:  # 후보 수를 달리해 여러 번 물어 모두 같은 조각을 고를 때만 1위로 (다르면 리랭커 순서 유지) (s14)
+            votes = []
+            for N in c["llm_pick_vote"]:
+                b = llm_pick_best([(q, [index_text(self.rows[i], c) for i in lst[:N]]) for q, lst in zip(qs, cands)])
+                votes.append([lst[k] for lst, k in zip(cands, b)])
+            new = []
+            for k, lst in enumerate(cands):
+                chosen = {v[k] for v in votes}
+                new.append([votes[0][k]] + [i for i in lst if i != votes[0][k]] if len(chosen) == 1 else lst)
+            cands = new
+        elif c["llm_pick"]:  # Haiku가 상위 N개 중 '직접 답하는' 조각을 골라 1위로 (나머지 순서는 그대로)
             N = c["llm_pick"]
             label = (lambda r: kind_label(r) + r["text"]) if c["pick_kind"] else (lambda r: index_text(r, c))
             picks = llm_pick_best([(q, [label(self.rows[i]) for i in lst[:N]]) for q, lst in zip(qs, cands)],
