@@ -9,6 +9,7 @@ config 키 (기본값 = baseline과 같은 구성)
   chunker      "page"    : 쪽마다 500자/100자 겹침으로 자르기 (baseline)
                "article" : 쪽 아래 머리글·쪽번호를 지우고 약관을 이어 붙인 뒤 '제n조' 경계에서 먼저 나누고, 500자 넘는 조항만 500/100으로 자르기 (P1-3)
   merge_small  0 | N : article에서 N자 미만 조각을 바로 뒤 조각과 합치기 (같은 계약 안, 합쳐도 500자 이하)
+  unit_split   False | True : article에서 긴 조항을 항·호·문장 경계로만 잘라 500자 이하로 묶기 (s17)
   strip_footer False | True : 쪽 아래 머리글·쪽번호 지우기 (article은 항상 지움). s03 효과를 나눠 보는 확인용
   prefix       False | "contract" | "full" : 검색할 때만 조각 앞에 메타데이터 라벨 (P1-4)
                contract=[특약명], full=[특약명 › 관 › 조항]
@@ -48,7 +49,7 @@ TOP_K, MAX_CHARS, MAX_BYTES = 5, 500, 3 * 1024 * 1024
 EMBED_BATCH = 4  # 임베딩 한 번에 처리하는 개수 (큰 모델에서 메모리 부족을 피하려고 16 → 4)
 
 DEFAULT = {"drop_pages": False, "table": None, "chunker": "page", "merge_small": 0, "strip_footer": False, "prefix": False, "embed_model": "intfloat/multilingual-e5-small",
-           "retriever": "vector", "bm25_weight": 1.0, "rider_boost": False, "rerank": None, "rerank_n": 20, "dedup": None, "rewrite": False, "llm_pick": 0, "pick_kind": False, "llm_pick_vote": None, "rerank_fuse": 0, "rerank_fuse_w": 1.0, "pick_rider": False, "pick_prompt": "v1"}
+           "retriever": "vector", "bm25_weight": 1.0, "rider_boost": False, "rerank": None, "rerank_n": 20, "dedup": None, "rewrite": False, "llm_pick": 0, "pick_kind": False, "llm_pick_vote": None, "rerank_fuse": 0, "rerank_fuse_w": 1.0, "pick_rider": False, "pick_prompt": "v1", "unit_split": False}
 
 
 # ---------------- 1. 파싱 (한 번만 하고 저장) ----------------
@@ -202,6 +203,36 @@ def _title(s: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[#*`]", "", s)).strip(" -")[:40]
 
 
+# ---- (s17) 의미 단위로 자르기: 항(①②)·호(1. 가. 1))·※ 줄의 시작, 그리고 문장 끝('~다.') 뒤에서만 자른다 ----
+UNIT_START_RE = re.compile(r"(?m)^(?=[ \t]*(?:[-*#]+[ \t]*)*(?:[①-⑳]|\d{1,2}[.)][ \t]|[가-하][.)][ \t]|※))")
+SENT_END_RE = re.compile(r"다\.(?=\s)")
+
+
+def unit_chunks(seg: str, size: int = 500, carry: int = 150) -> list[str]:
+    """조항 하나(seg)를 의미 단위로 나눈 뒤, size자를 넘지 않게 단위를 이어 붙여 조각을 만든다.
+    - 단위 중간에서는 자르지 않음 (단위 하나가 size를 넘을 때만 줄바꿈·공백에서 자름)
+    - 앞 조각의 마지막 단위가 carry자 이하이면 다음 조각 앞에도 붙임 (겹침 역할)"""
+    cuts = {0, len(seg)} | {m.start() for m in UNIT_START_RE.finditer(seg)} | {m.end() for m in SENT_END_RE.finditer(seg)}
+    cuts = sorted(cuts)
+    units = [seg[a:b] for a, b in zip(cuts, cuts[1:]) if seg[a:b].strip()]
+    fine = []
+    for u in units:  # 단위 하나가 너무 길면(표 등) 기존 방식으로 줄바꿈·공백에서 자름
+        if len(u.strip()) > size:
+            fine += [t for t in _splitter().split_text(u) if t.strip()]
+        else:
+            fine.append(u)
+    out, cur = [], []
+    for u in fine:
+        if cur and len("".join(cur + [u]).strip()) > size:
+            out.append("".join(cur).strip())
+            last = cur[-1]
+            cur = [last] if len(last.strip()) <= carry and len((last + u).strip()) <= size else []
+        cur.append(u)
+    if cur:
+        out.append("".join(cur).strip())
+    return [t for t in out if t]
+
+
 def strip_footer(text: str, page: int) -> str:
     """쪽 맨 아래 4줄 안의 머리글·쪽번호 줄을 지운다.
     예: 'SHINHAN LIFE 50', '보철치료보장특약A10(무배당, 갱신형) 83', '- 3 -', '2212152200000002114'"""
@@ -280,7 +311,7 @@ def make_chunks(cfg: dict) -> list[dict]:
         for a, b in segs:
             seg = full[a:b]
             pos = 0
-            for t in sp.split_text(seg):
+            for t in (unit_chunks(seg) if cfg["unit_split"] else sp.split_text(seg)):
                 if not t.strip():
                     continue
                 k = seg.find(t[:50], pos)
