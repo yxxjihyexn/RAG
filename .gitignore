@@ -41,3 +41,5 @@ local_eval/failures_*.json
 local_eval/eval_set_C*.json
 local_eval/results_C*.json
 local_eval/judge_*.json
+# 발표 자료 (이름이 들어가서 공개 레포에 올리지 않음)
+발표/
