@@ -42,11 +42,11 @@ class PageFinder:
 
     def __init__(self, pages):
         import core
-        self.pages = {k: clean(v) for k, v in pages.items()}
+        self.pages = {k: clean(v).replace("|", "") for k, v in pages.items()}  # 표 기호 '|'는 제출 글에서 지워지므로 양쪽 다 빼고 비교
         self.core = core
 
     def find(self, text):
-        t = clean(self.core.clean_out(text))
+        t = clean(self.core.clean_out(text)).replace("|", "")
         for L in (40, 20):
             for start in (0, len(t) // 2):
                 key = t[start:start + L]

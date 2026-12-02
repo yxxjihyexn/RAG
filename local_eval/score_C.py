@@ -13,7 +13,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT))
 from core import clean_out, contract_of  # noqa: E402
-from evaluate import judge, scores  # noqa: E402
+from evaluate import THRESHOLD, coverage, rider_in_question, scores  # noqa: E402
 from make_eval_C import PageFinder, page_texts  # noqa: E402
 
 # 대회 사이트 제출 기록 (MRR@5, Hit@1, Hit@5)
@@ -26,11 +26,21 @@ CONTEST = {"s00_baseline": (0.5321, None, None), "s04a_meta_contract": (0.6014, 
 _finder = None
 
 
-def contract_of_text(text):
+def contracts_of_text(text):
+    """제출 글이 나온 쪽들의 특약 이름 전부 (같은 문장이 여러 특약에 있을 수 있음)"""
     global _finder
     _finder = _finder or PageFinder(page_texts())
-    ps = _finder.find(text)
-    return contract_of(ps[0]) if ps else ""
+    return {contract_of(p) for p in _finder.find(text)}
+
+
+def judge_any(it, ev, hits):
+    """특약을 지정한 질문이면, 그 글이 나온 쪽 중 하나라도 해당 특약이면 인정 (쪽을 못 찾으면 글만으로 판단)"""
+    rider = rider_in_question(it["question"])
+    must = ev["contract"] if ("특약" in ev["contract"] and rider and ev["contract"].startswith(rider)) else None
+    for r, h in enumerate(hits[:5], 1):
+        if coverage(ev["evidence"], h["text"]) >= THRESHOLD and (must is None or not h["contracts"] or must in h["contracts"]):
+            return r
+    return None
 
 
 # 대회에서 s16b와 s22(찌꺼기 제거)가 같은 점수 → 찌꺼기는 대회 채점에 영향 없음. 그래서 제출 글도 찌꺼기를 지우고 채점 (정답 근거도 지운 글에서 만듦)
@@ -38,9 +48,9 @@ def score_file(path, items):
     res = {r["id"]: r["contexts"] for r in json.loads(Path(path).read_text(encoding="utf-8"))["results"]}
     rows = []
     for it in items:
-        hits = [{"text": clean_out(c), "contract": contract_of_text(c), "page": 0} for c in res[it["id"]][:5]]
+        hits = [{"text": clean_out(c), "contracts": contracts_of_text(c)} for c in res[it["id"]][:5]]
         evs = it.get("evidences") or [it]  # C2: 근거 여러 개 중 하나라도 맞으면 정답
-        ranks = [judge({**it, "evidence": e["evidence"], "contract": e["contract"]}, hits)[0] for e in evs]
+        ranks = [judge_any(it, e, hits) for e in evs]
         rank = min((r for r in ranks if r), default=None)
         rows.append({"id": it["id"], "question": it["question"], "rank": rank})
     return scores(rows), rows
