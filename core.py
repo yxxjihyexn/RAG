@@ -691,7 +691,7 @@ class Pipeline:
     def search_all(self, questions: list[dict]) -> list[dict]:
         c = self.cfg
         qs = [q["question"] for q in questions]
-        n = max(TOP_K, c["rerank_n"] if c["rerank"] else TOP_K)
+        n = max(TOP_K, c["rerank_n"] if c["rerank"] else TOP_K, c["llm_pick"] or 0)  # 리랭커 없이 Haiku가 고를 때도 고를 개수만큼 가져옴
         if c["rider_boost"]:
             n = max(n, 30)
         if c["rewrite"] == "fuse":  # (s15a) 원래 질문과 풀어 쓴 문장을 '따로' 검색해서 순위로 합침 (RRF)
