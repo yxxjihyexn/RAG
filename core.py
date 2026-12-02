@@ -33,6 +33,8 @@ config 키 (기본값 = baseline과 같은 구성)
   pick_rider   False | True : 질문에 특약 단서가 있으면 그 특약 조각만 Haiku의 1위 후보로 (s16a)
   pick_prompt  "v1" | "v2" | "v2r" : v2 = 조각마다 yes/partial/no를 먼저 판단하고 고르게 (s16b). v2r = v2 + 판단 저장
   pick_order   False | True : (v2r) 1위 다음 순서를 Haiku 판단(yes → partial → no)으로 정렬 (s18)
+  table_rows   False | True : PDF 표를 표 인식(pymupdf find_tables)으로 칸 순서대로 다시 읽어 '열 제목 + 행' 조각을 추가 (s26).
+               pymupdf4llm은 칸 안 글이 길면 옆 칸 글과 뒤섞어서, 표 안의 답이 한 조각에 이어진 글로 안 남음
   clean_out    False | True : 제출하는 글에서 채점기가 지우지 않는 변환 찌꺼기(<u> 태그, 백틱, 깨진 글자 �)를 지움 (s22). 검색은 그대로
   hyde         False | True : (rewrite=True와 함께) 1차 검색 문장에 Haiku가 쓴 '가상 약관 답 문단'도 덧붙임 (s21, HyDE)
 """
@@ -52,7 +54,7 @@ TOP_K, MAX_CHARS, MAX_BYTES = 5, 500, 3 * 1024 * 1024
 EMBED_BATCH = 4  # 임베딩 한 번에 처리하는 개수 (큰 모델에서 메모리 부족을 피하려고 16 → 4)
 
 DEFAULT = {"drop_pages": False, "table": None, "chunker": "page", "merge_small": 0, "strip_footer": False, "prefix": False, "embed_model": "intfloat/multilingual-e5-small",
-           "retriever": "vector", "bm25_weight": 1.0, "rider_boost": False, "rerank": None, "rerank_n": 20, "dedup": None, "rewrite": False, "llm_pick": 0, "pick_kind": False, "llm_pick_vote": None, "rerank_fuse": 0, "rerank_fuse_w": 1.0, "pick_rider": False, "pick_prompt": "v1", "unit_split": False, "pick_order": False, "hyde": False, "clean_out": False}
+           "retriever": "vector", "bm25_weight": 1.0, "rider_boost": False, "rerank": None, "rerank_n": 20, "dedup": None, "rewrite": False, "llm_pick": 0, "pick_kind": False, "llm_pick_vote": None, "rerank_fuse": 0, "rerank_fuse_w": 1.0, "pick_rider": False, "pick_prompt": "v1", "unit_split": False, "pick_order": False, "hyde": False, "clean_out": False, "table_rows": False}
 
 
 # ---------------- 1. 파싱 (한 번만 하고 저장) ----------------
@@ -251,6 +253,56 @@ def strip_footer(text: str, page: int) -> str:
     return "\n".join(l for i, l in enumerate(lines) if i not in drop)
 
 
+def page_tables() -> dict:
+    """(s26) 쪽마다 표 인식 결과: {쪽: [[행의 칸 글, ...], ...] 표 목록}. 오래 걸려서 cache/tables_pymupdf.json에 저장"""
+    f = CACHE / "tables_pymupdf.json"
+    if f.exists():
+        return {int(k): v for k, v in json.loads(f.read_text(encoding="utf-8")).items()}
+    import pymupdf
+    doc = pymupdf.open(PDF)
+    out = {}
+    for i, page in enumerate(doc):
+        tabs = []
+        for tb in page.find_tables().tables:
+            rows = [[(c or "").replace("\n", " ").strip() for c in row] for row in tb.extract()]
+            rows = [r for r in rows if any(r)]
+            if len(rows) >= 2:
+                tabs.append(rows)
+        if tabs:
+            out[i + 1] = tabs
+    f.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+    return out
+
+
+def table_row_chunks(keep_pages: set) -> list[dict]:
+    """(s26) 표마다 '열 제목 줄 + 행들'을 500자 이하로 묶은 조각. 행이 혼자 500자를 넘으면 잘라서 씀"""
+    sp = _splitter()
+    rows_out = []
+    for pg, tabs in sorted(page_tables().items()):
+        if pg not in keep_pages:
+            continue
+        for tab in tabs:
+            head = " ".join(c for c in tab[0] if c)
+            lines = [" ".join(c for c in r if c) for r in tab[1:]]
+            buf = head
+            for ln in lines:
+                if not ln:
+                    continue
+                if len(buf) + 1 + len(ln) <= 500:
+                    buf += "\n" + ln
+                    continue
+                if buf != head:
+                    rows_out.append({"page": pg, "pages": [pg], "text": buf})
+                if len(head) + 1 + len(ln) <= 500:
+                    buf = head + "\n" + ln
+                else:
+                    rows_out += [{"page": pg, "pages": [pg], "text": t} for t in sp.split_text(ln) if t.strip()]
+                    buf = head
+            if buf != head:
+                rows_out.append({"page": pg, "pages": [pg], "text": buf})
+    return [{**r, "kwan": "", "jo": "", "kind": "table_row"} for r in rows_out]
+
+
 def make_chunks(cfg: dict) -> list[dict]:
     pages = parsed_pages()
     if cfg["drop_pages"]:
@@ -327,6 +379,8 @@ def make_chunks(cfg: dict) -> list[dict]:
                              "kwan": last_before(kwans, s_abs, sec0), "jo": last_before(jos, s_abs, sec0)})
     else:
         raise ValueError(cfg["chunker"])
+    if cfg["table_rows"]:
+        rows += table_row_chunks({p["page"] for p in pages})
     for i, r in enumerate(rows):
         r["chunk_id"] = i
         r["contract"] = contract_of(r["page"])

@@ -38,7 +38,8 @@ def judge_any(it, ev, hits):
     rider = rider_in_question(it["question"])
     must = ev["contract"] if ("특약" in ev["contract"] and rider and ev["contract"].startswith(rider)) else None
     for r, h in enumerate(hits[:5], 1):
-        if coverage(ev["evidence"], h["text"]) >= THRESHOLD and (must is None or not h["contracts"] or must in h["contracts"]):
+        # 근거를 마크다운 표에서 인용하면 '|'가 섞임 → 제출 글엔 없으므로 빼고 비교
+        if coverage(ev["evidence"].replace("|", " "), h["text"]) >= THRESHOLD and (must is None or not h["contracts"] or must in h["contracts"]):
             return r
     return None
 
