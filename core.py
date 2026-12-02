@@ -31,7 +31,10 @@ config 키 (기본값 = baseline과 같은 구성)
   rerank_fuse  0 | k : 리랭커 순위와 1차 검색 순위를 1/(k+순위)로 합쳐 최종 순서 (s15b)
   rerank_fuse_w 1.0 : rerank_fuse에서 1차 검색 순위의 비중 (s15c)
   pick_rider   False | True : 질문에 특약 단서가 있으면 그 특약 조각만 Haiku의 1위 후보로 (s16a)
-  pick_prompt  "v1" | "v2" : v2 = 조각마다 yes/partial/no를 먼저 판단하고 고르게 (잘린 조각 피하기) (s16b)
+  pick_prompt  "v1" | "v2" | "v2r" : v2 = 조각마다 yes/partial/no를 먼저 판단하고 고르게 (s16b). v2r = v2 + 판단 저장
+  pick_order   False | True : (v2r) 1위 다음 순서를 Haiku 판단(yes → partial → no)으로 정렬 (s18)
+  clean_out    False | True : 제출하는 글에서 채점기가 지우지 않는 변환 찌꺼기(<u> 태그, 백틱, 깨진 글자 �)를 지움 (s22). 검색은 그대로
+  hyde         False | True : (rewrite=True와 함께) 1차 검색 문장에 Haiku가 쓴 '가상 약관 답 문단'도 덧붙임 (s21, HyDE)
 """
 import bisect
 import json
@@ -49,7 +52,7 @@ TOP_K, MAX_CHARS, MAX_BYTES = 5, 500, 3 * 1024 * 1024
 EMBED_BATCH = 4  # 임베딩 한 번에 처리하는 개수 (큰 모델에서 메모리 부족을 피하려고 16 → 4)
 
 DEFAULT = {"drop_pages": False, "table": None, "chunker": "page", "merge_small": 0, "strip_footer": False, "prefix": False, "embed_model": "intfloat/multilingual-e5-small",
-           "retriever": "vector", "bm25_weight": 1.0, "rider_boost": False, "rerank": None, "rerank_n": 20, "dedup": None, "rewrite": False, "llm_pick": 0, "pick_kind": False, "llm_pick_vote": None, "rerank_fuse": 0, "rerank_fuse_w": 1.0, "pick_rider": False, "pick_prompt": "v1", "unit_split": False}
+           "retriever": "vector", "bm25_weight": 1.0, "rider_boost": False, "rerank": None, "rerank_n": 20, "dedup": None, "rewrite": False, "llm_pick": 0, "pick_kind": False, "llm_pick_vote": None, "rerank_fuse": 0, "rerank_fuse_w": 1.0, "pick_rider": False, "pick_prompt": "v1", "unit_split": False, "pick_order": False, "hyde": False, "clean_out": False}
 
 
 # ---------------- 1. 파싱 (한 번만 하고 저장) ----------------
@@ -412,6 +415,48 @@ def rewrite_queries(qs: list[str]) -> list[str]:
     return [cache[key(q)] for q in qs]
 
 
+# ---------------- 2-2b. 가상 답 문단 만들기 (s21, HyDE) ----------------
+HYDE_SYSTEM = """당신은 치아보험 약관을 잘 아는 사람입니다.
+고객의 질문 <question>에 답하는 내용이 약관에 있다면 어떻게 쓰여 있을지, 약관 조항 문체로 가상의 문단을 쓰세요.
+- 약관에서 실제로 쓰는 용어(보험계약대출, 납입최고, 계약의 부활, 보장개시일, 감액지급, 해약환급금 등)를 씁니다.
+- 질문에 특약 이름이나 단서(크라운, 임플란트 등)가 있으면 그대로 씁니다. 없으면 특약 이름을 지어내지 않습니다.
+- 정확한 숫자를 모르면 그럴듯하게 써도 됩니다 (검색용 문단이라 정확할 필요는 없음).
+- 150~250자 한 문단. 문단만 출력합니다."""
+
+
+def hyde_passages(qs: list[str]) -> list[str]:
+    """질문마다 '약관에 있을 법한 답 문단'을 만든다. cache/hyde.json에 저장·재사용"""
+    import hashlib
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+    cfile = CACHE / "hyde.json"
+    cache = json.loads(cfile.read_text(encoding="utf-8")) if cfile.exists() else {}
+    key = lambda q: hashlib.sha1((REWRITE_MODEL + "|hyde|" + q).encode("utf-8")).hexdigest()[:20]  # noqa: E731
+    todo = sorted({q for q in qs if key(q) not in cache})
+    if todo:
+        import anthropic
+        from dotenv import load_dotenv
+        load_dotenv(ROOT / ".env")
+        load_dotenv(ROOT.parent.parent / ".env")
+        client = anthropic.Anthropic(api_key=os.getenv("CLAUDE_API_KEY") or os.getenv("ANTHROPIC_API_KEY"))
+
+        def one(q):
+            for _ in range(3):
+                try:
+                    r = client.messages.create(model=REWRITE_MODEL, max_tokens=600, system=HYDE_SYSTEM,
+                                               messages=[{"role": "user", "content": f"<question>{q}</question>"}])
+                    return next(b.text for b in r.content if b.type == "text").strip()
+                except Exception:  # noqa: BLE001
+                    continue
+            return ""
+        with ThreadPoolExecutor(8) as pool:
+            for q, h in zip(todo, pool.map(one, todo)):
+                cache[key(q)] = h
+        cfile.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+        print(f"  가상 답 문단 만들기: 새로 {len(todo)}개 (빈 결과 {sum(not cache[key(q)] for q in todo)}개)", flush=True)
+    return [cache[key(q)] for q in qs]
+
+
 # ---------------- 2-3. Haiku로 최종 1위 고르기 (s11) ----------------
 PICK_SYSTEM = """당신은 보험 약관 검색 결과를 검토하는 사람입니다.
 <question>은 고객 질문이고, <passage n="번호">들은 검색된 약관 조각입니다 (앞의 [ ]는 그 조각이 속한 특약·구역 이름).
@@ -461,9 +506,11 @@ PICK_SCHEMA_V2 = {"type": "object",
 def llm_pick_best(items: list[tuple[str, list[str]]], prefer_body: bool = False, version: str = "v1") -> list[int]:
     """(질문, 후보 조각 글 목록)마다 Haiku가 '직접 답하는' 조각 번호(0부터)를 고른다. cache/llm_pick.json에 저장해 재사용.
     prefer_body=True면 '본문 조항 우선' 규칙을 추가 (s12).
-    version="v2"면 조각마다 yes/partial/no를 먼저 판단한 뒤 고르게 함 (s16b)."""
-    system = (PICK_SYSTEM_V2 if version == "v2" else PICK_SYSTEM) + (PREFER_BODY_RULE if prefer_body else "")
-    schema = PICK_SCHEMA_V2 if version == "v2" else PICK_SCHEMA
+    version="v2"면 조각마다 yes/partial/no를 먼저 판단한 뒤 고르게 함 (s16b).
+    version="v2r"은 v2와 같은 질문이지만 조각별 판단(checks)까지 저장해 {"best", "checks"}로 돌려줌 (s18)."""
+    v2like = version in ("v2", "v2r")
+    system = (PICK_SYSTEM_V2 if v2like else PICK_SYSTEM) + (PREFER_BODY_RULE if prefer_body else "")
+    schema = PICK_SCHEMA_V2 if v2like else PICK_SCHEMA
     import hashlib
     import os
     from concurrent.futures import ThreadPoolExecutor
@@ -487,16 +534,22 @@ def llm_pick_best(items: list[tuple[str, list[str]]], prefer_body: bool = False,
                     r = client.messages.create(model=REWRITE_MODEL, max_tokens=200 if version == "v1" else 1500, system=system,
                                                output_config={"format": {"type": "json_schema", "schema": schema}},
                                                messages=[{"role": "user", "content": msg}])
-                    b = json.loads(next(x.text for x in r.content if x.type == "text"))["best"] - 1
-                    return b if 0 <= b < len(ps) else 0
+                    out = json.loads(next(x.text for x in r.content if x.type == "text"))
+                    b = out["best"] - 1
+                    b = b if 0 <= b < len(ps) else 0
+                    if version == "v2r":
+                        checks = {str(c_["n"] - 1): c_["answer"] for c_ in out.get("checks", []) if 1 <= c_["n"] <= len(ps)}
+                        return {"best": b, "checks": checks}
+                    return b
                 except Exception:  # noqa: BLE001
                     continue
-            return 0  # 실패하면 순서를 바꾸지 않음
+            return {"best": 0, "checks": {}} if version == "v2r" else 0  # 실패하면 순서를 바꾸지 않음
         with ThreadPoolExecutor(8) as pool:
             for (k, _, _), b in zip(todo, pool.map(one, todo)):
                 cache[k] = b
         cfile.write_text(json.dumps(cache), encoding="utf-8")
-        print(f"  Haiku 1위 고르기: 새로 {len(todo)}개 (1위를 바꾼 것 {sum(cache[k] != 0 for k, _, _ in todo)}개)", flush=True)
+        bestof = lambda v: v["best"] if isinstance(v, dict) else v  # noqa: E731
+        print(f"  Haiku 1위 고르기: 새로 {len(todo)}개 (1위를 바꾼 것 {sum(bestof(cache[k]) != 0 for k, _, _ in todo)}개)", flush=True)
     return [cache[k] for k in keys]
 
 
@@ -599,7 +652,10 @@ class Pipeline:
                         sc[i] = sc.get(i, 0) + 1 / (60 + rank + 1)
                 cands.append(sorted(sc, key=lambda i: -sc[i])[:n])
         elif c["rewrite"]:  # 1차 후보 찾기에만: 원래 질문 + 약관 말투로 풀어 쓴 문장 (리랭커는 원래 질문으로)
-            cands = self.candidates([q + " " + rw for q, rw in zip(qs, rewrite_queries(qs))], n)
+            ext = [q + " " + rw for q, rw in zip(qs, rewrite_queries(qs))]
+            if c["hyde"]:  # (s21) 가상 답 문단까지 덧붙여 1차 검색 — 질문과 약관의 말이 너무 다를 때 다리 역할
+                ext = [e + " " + h for e, h in zip(ext, hyde_passages(qs))]
+            cands = self.candidates(ext, n)
         else:
             cands = self.candidates(qs, n)
         if c["rider_boost"]:
@@ -670,7 +726,18 @@ class Pipeline:
                 pools.append(pool)
             picks = llm_pick_best([(q, [label(self.rows[i]) for i in pool]) for q, pool in zip(qs, pools)],
                                   prefer_body=c["pick_kind"], version=c["pick_prompt"])
-            cands = [[pool[b]] + [i for i in lst if i != pool[b]] for lst, pool, b in zip(cands, pools, picks)]
+            new = []
+            for lst, pool, pk in zip(cands, pools, picks):
+                b = pk["best"] if isinstance(pk, dict) else pk
+                if c["pick_order"] and isinstance(pk, dict):  # (s18) 1위 다음은 Haiku 판단 순서: yes → partial → no (같은 판단 안에서는 원래 순서)
+                    rank_of = {"yes": 0, "partial": 1, "no": 2}
+                    rest = [k for k in range(len(pool)) if k != b]
+                    rest.sort(key=lambda k: (rank_of.get(pk["checks"].get(str(k), "partial"), 1), k))
+                    head = [pool[b]] + [pool[k] for k in rest]
+                    new.append(head + [i for i in lst if i not in head])
+                else:
+                    new.append([pool[b]] + [i for i in lst if i != pool[b]])
+            cands = new
         if c["dedup"]:  # Top-5에 같은 내용이 두 번 들어가지 않게: 앞 순위와 70% 이상 겹치면 건너뛰고 다음 후보로
             new = []
             for lst in cands:
@@ -687,7 +754,8 @@ class Pipeline:
             cands = new
         return [{"id": q["id"], "question": q["question"],
                  "hits": [{"chunk_id": int(i), "page": self.rows[i]["page"], "pages": self.rows[i]["pages"],
-                           "contract": self.rows[i]["contract"], "text": self.rows[i]["text"]} for i in lst[:TOP_K]]}
+                           "contract": self.rows[i]["contract"],
+                           "text": clean_out(self.rows[i]["text"]) if c["clean_out"] else self.rows[i]["text"]} for i in lst[:TOP_K]]}
                 for q, lst in zip(questions, cands)]
 
 
@@ -698,6 +766,15 @@ def _cross(name: str):
 
 
 # ---------------- 4. 제출 파일 + 형식 검사 ----------------
+HTML_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9]*\s*/?>")
+
+
+def clean_out(text: str) -> str:
+    """(s22) 공식 채점기는 공백·문장부호만 지우므로, PDF 변환에서 생긴 <u></u>·백틱·�가 글자 사이에 끼면 bigram이 깨진다 → 제출 글에서 제거"""
+    t = HTML_TAG_RE.sub("", text).replace("`", "").replace("�", " ")
+    return re.sub(r"[ 	]{2,}", " ", t)
+
+
 def make_submission(pipe: Pipeline) -> Path:
     tmpl = json.loads(TEMPLATE.read_text(encoding="utf-8"))["results"]
     res = pipe.search_all(tmpl)

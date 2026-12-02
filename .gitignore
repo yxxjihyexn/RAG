@@ -36,3 +36,8 @@ venv/
 # 평가셋 B 채점 결과·실패 분석 결과 (다시 만들 수 있고 약관 문장이 많이 들어 있음)
 local_eval/results_*/
 local_eval/failures_*.json
+!steps/s20_rerank30/submission.json
+# 평가셋 C·C2와 대회 질문 진단 결과는 대회 질문 원문이 그대로 들어 있어 올리지 않음 (만드는 코드만 올림)
+local_eval/eval_set_C*.json
+local_eval/results_C*.json
+local_eval/judge_*.json
