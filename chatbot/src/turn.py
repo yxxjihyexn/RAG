@@ -16,6 +16,7 @@
 import json
 import re
 import time
+from datetime import date
 from collections import Counter
 from pathlib import Path
 
@@ -69,7 +70,21 @@ def customer_text(state: dict) -> str:
     c = state.get("customer")
     if not c:
         return "(정보 없음)"
-    return f'고객 {c["customer_id"]}, 가입: {", ".join(c["contracts"])}, 계약일 {c["contract_date"]} ({c["renewal"]})'
+    return (f'고객 {c["customer_id"]}, 가입: {", ".join(c["contracts"])}, 계약일 {c["contract_date"]} ({c["renewal"]}) / '
+            f'코드가 계산한 기준일: {anniversaries(c["contract_date"])}')
+
+
+def _plus_years(d: date, n: int) -> date:
+    try:
+        return d.replace(year=d.year + n)
+    except ValueError:  # 2월 29일 → 다음 해 3월 1일
+        return d.replace(year=d.year + n, month=3, day=1)
+
+
+def anniversaries(contract_date: str) -> str:
+    """LLM은 날짜 계산에 약하고 약관 속 예시 날짜를 베끼기도 하므로, 감액 기간의 경계 날짜를 코드가 계산해 넘긴다."""
+    d = date.fromisoformat(contract_date)
+    return " / ".join(f"계약일부터 {n}년 되는 날 {_plus_years(d, n)} (그 전날까지 '{n}년 미만')" for n in (1, 2))
 
 
 def _bigrams(t: str) -> Counter:
@@ -183,6 +198,22 @@ def pct_mix(text: str) -> list[str]:
     return [f"{why}: '{m.group(0)}'" for rx, why in PCT_MIX for m in rx.finditer(text)]
 
 
+# 날짜: 약관 속 설명용 예시 날짜(예: 2027.04.01)를 고객 날짜처럼 답에 옮겨 쓰는 오류 검사
+DATE = re.compile(r"(20\d\d)\s*(?:[-.]|년)\s*(\d{1,2})\s*(?:[-.]|월)\s*(\d{1,2})")
+
+
+def dates_in(text: str) -> set[tuple[int, int, int]]:
+    return {(int(y), int(m), int(d)) for y, m, d in DATE.findall(text)}
+
+
+def example_dates(answer: str, evidence_texts: list[str], customer: dict | None) -> list[str]:
+    """답변 날짜 중 약관 근거 글에 그대로 있는 날짜 = 예시를 베낀 것 (실제 고객 날짜는 약관에 있을 수 없음).
+    고객 계약일과 같은 날짜는 제외."""
+    own = dates_in(customer["contract_date"]) if customer else set()
+    ev = set().union(*[dates_in(t) for t in evidence_texts]) if evidence_texts else set()
+    return [f"{y}.{m:02d}.{d:02d}" for y, m, d in sorted(dates_in(answer) & ev - own)]
+
+
 SCRIPT_MAX = 100  # 고객 안내 멘트 글자 수 목표 (소리 내 읽어 약 15초)
 SCRIPT_MAX_SPLIT = 130  # 경우를 나눠 답할 때만 허용하는 상한
 
@@ -197,7 +228,7 @@ def customer_script(plan: dict, out: dict, trace: dict) -> dict | None:
                           schema("script"), max_tokens=1500)
     trace["usage"].append(u)
     # 코드 검사: 답변에 없는 숫자가 멘트에 새로 생기지 않았는지, 풀어 준다던 용어가 실제 멘트에 있는지
-    new_nums = sorted(set(NUM.findall(sc["script"])) - set(NUM.findall(out["answer"])))
+    new_nums = sorted({float(x) for x in NUM.findall(sc["script"])} - {float(x) for x in NUM.findall(out["answer"])})  # 06과 6은 같은 숫자로
     missing_terms = [t["term"] for t in sc["terms"] if t["term"].replace(" ", "") not in sc["script"].replace(" ", "")]
     # % 기준 검사: 답변의 "특약보험가입금액의 0.5%"가 멘트에서 "보험금의 0.5%"처럼 다른 기준으로 바뀌면 표시
     base_ans: dict[str, set] = {}
@@ -239,6 +270,9 @@ def run_turn(question: str, state: dict, history: list[dict]) -> dict:
         warnings.append(f"원문과 다른 인용 {sum(not c['verified'] for c in cites)}개 (화면에 표시)")
 
     script = customer_script(plan, out, trace)
+    exd = example_dates(out["answer"], [h["text"] for h in good], state.get("customer"))
+    if exd:
+        warnings.append(f"약관 속 예시 날짜 {exd}가 답변에 있음 → 고객 계약일로 다시 계산 필요")
     mix = pct_mix(out["answer"]) + (pct_mix(script["script"]) if script else [])
     if mix:  # 드물지만(지난 평가 528개 중 4개) 잘못 안내로 이어지므로 매번 코드로 검사
         warnings.append(f"지급률과 감액 비율을 섞은 표현 {mix} → 상담사 확인 필요")

@@ -37,9 +37,12 @@ def score(t: dict, r: dict) -> dict:
 def main():
     tag = sys.argv[1] if len(sys.argv) > 1 else "v1"
     note = sys.argv[2] if len(sys.argv) > 2 else ""
+    only = sys.argv[3] if len(sys.argv) > 3 else ""          # 예: S5 → 그 시나리오만 (드문 오류 집중 측정용)
+    repeat = int(sys.argv[4]) if len(sys.argv) > 4 else 1   # 예: 10 → 같은 시나리오를 10번 반복
     sc = json.loads((HERE / "scenarios.json").read_text(encoding="utf-8"))["scenarios"]
     search_tool.pipe()
     rows = []
+    sc = [s for s in sc if s["id"].startswith(only)] * repeat
     for s in sc:
         state, hist = turn.new_state(s["customer"]), []
         for k, t in enumerate(s["turns"], 1):
