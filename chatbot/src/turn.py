@@ -171,6 +171,18 @@ def answer(plan: dict, evidence: list[dict], state: dict, history: list[dict], t
 
 NUM = re.compile(r"\d+(?:\.\d+)?")
 PCT = re.compile(r"([가-힣A-Za-z]+)의\s*(\d+(?:\.\d+)?)\s*%")  # "특약보험가입금액의 0.5%" → (기준, 숫자)
+# 지급률(특약보험가입금액의 0.5%·1%)과 감액 비율(보험금의 50%·100%)을 섞어 쓴 표현 → 잘못 안내 위험
+PCT_MIX = [
+    (re.compile(r"가입금액의\s*(?:50|100)\s*%"), "감액 비율(50%·100%)을 가입금액 기준에 붙임"),
+    (re.compile(r"\d+(?:\.\d+)?\s*%\s*(?:감액|삭감)\s*없이"), "'감액 없이' 앞에 % 숫자"),
+    (re.compile(r"보험금의\s*\d(?:\.\d+)?\s*%"), "지급률(0.5%·1% 등)을 보험금 기준에 붙임"),
+]
+
+
+def pct_mix(text: str) -> list[str]:
+    return [f"{why}: '{m.group(0)}'" for rx, why in PCT_MIX for m in rx.finditer(text)]
+
+
 SCRIPT_MAX = 100  # 고객 안내 멘트 글자 수 목표 (소리 내 읽어 약 15초)
 SCRIPT_MAX_SPLIT = 130  # 경우를 나눠 답할 때만 허용하는 상한
 
@@ -227,6 +239,9 @@ def run_turn(question: str, state: dict, history: list[dict]) -> dict:
         warnings.append(f"원문과 다른 인용 {sum(not c['verified'] for c in cites)}개 (화면에 표시)")
 
     script = customer_script(plan, out, trace)
+    mix = pct_mix(out["answer"]) + (pct_mix(script["script"]) if script else [])
+    if mix:  # 드물지만(지난 평가 528개 중 4개) 잘못 안내로 이어지므로 매번 코드로 검사
+        warnings.append(f"지급률과 감액 비율을 섞은 표현 {mix} → 상담사 확인 필요")
     if script and script["base_mismatch"]:
         warnings.append(f"고객 안내 멘트의 % 기준이 답변과 다름 {script['base_mismatch']} → 상담사 확인 필요")
     if script and script["new_numbers"]:
