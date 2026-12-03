@@ -1,0 +1,20 @@
+{
+  "type": "object",
+  "properties": {
+    "terms": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "term": {"type": "string"},
+          "plain": {"type": "string"}
+        },
+        "required": ["term", "plain"],
+        "additionalProperties": false
+      }
+    },
+    "script": {"type": "string"}
+  },
+  "required": ["terms", "script"],
+  "additionalProperties": false
+}
