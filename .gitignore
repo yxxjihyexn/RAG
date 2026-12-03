@@ -43,3 +43,8 @@ local_eval/results_C*.json
 local_eval/judge_*.json
 # 발표 자료 (이름이 들어가서 공개 레포에 올리지 않음)
 발표/
+
+# 챗봇 실행 중 생기는 검색기 파일
+chatbot/.cache/
+# 챗봇 평가 결과 (턴별 답변·인용에 약관 문장이 들어 있음, 요약은 chatbot/README.md 표에 있음)
+chatbot/eval/results_*.json

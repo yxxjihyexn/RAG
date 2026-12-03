@@ -1,0 +1,46 @@
+{
+  "type": "object",
+  "properties": {
+    "condition_check": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "condition": {"type": "string"},
+          "status": {"type": "string", "enum": ["충족", "불충족", "확인필요"]},
+          "evidence_id": {"type": "string"}
+        },
+        "required": ["condition", "status", "evidence_id"],
+        "additionalProperties": false
+      }
+    },
+    "answer_status": {"type": "string", "enum": ["answered", "partial", "need_info", "no_evidence", "out_of_scope"]},
+    "answer": {"type": "string"},
+    "citations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "evidence_id": {"type": "string"},
+          "quote": {"type": "string"}
+        },
+        "required": ["evidence_id", "quote"],
+        "additionalProperties": false
+      }
+    },
+    "follow_up_question": {"type": "string"},
+    "state_update": {
+      "type": "object",
+      "properties": {
+        "topic": {"type": "string"},
+        "customer_facts": {"type": "array", "items": {"type": "string"}},
+        "open_questions": {"type": "array", "items": {"type": "string"}},
+        "summary": {"type": "string"}
+      },
+      "required": ["topic", "customer_facts", "open_questions", "summary"],
+      "additionalProperties": false
+    }
+  },
+  "required": ["condition_check", "answer_status", "answer", "citations", "follow_up_question", "state_update"],
+  "additionalProperties": false
+}

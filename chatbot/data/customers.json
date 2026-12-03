@@ -1,0 +1,11 @@
+{
+ "C001": {"customer_id": "C001", "note": "예시 고객 (가상 데이터)", "insured_age": 34,
+          "contract_date": "2026-06-15", "renewal": "최초계약",
+          "contracts": ["주계약(보통약관)", "크라운치료보장특약", "특정임플란트치조골이식술치료보장특약"]},
+ "C002": {"customer_id": "C002", "note": "예시 고객 (가상 데이터)", "insured_age": 52,
+          "contract_date": "2023-03-02", "renewal": "갱신계약",
+          "contracts": ["주계약(보통약관)", "보철치료보장특약", "표준하체인수특약"]},
+ "C003": {"customer_id": "C003", "note": "예시 고객 (가상 데이터)", "insured_age": 27,
+          "contract_date": "2025-11-20", "renewal": "최초계약",
+          "contracts": ["주계약(보통약관)", "보험금 대리청구 지정서비스특약"]}
+}

@@ -1,0 +1,418 @@
+{
+ "about": "멀티턴 평가 시나리오 8개 x 3턴. status=허용 답변상태, keys=답변·인용에 하나라도 들어가야 할 말(약관에서 확인), cite=근거 인용이 꼭 있어야 하는지. 직접 작성한 상담 질문 (대회 질문 아님) / ideal=사람이 보기에 맞는 답변상태(질문만 보고 정함, 더 엄격한 기준)",
+ "scenarios": [
+  {
+   "id": "S1_크라운_감액",
+   "customer": "C001",
+   "turns": [
+    {
+     "q": "크라운 치료하면 보험금 나와요?",
+     "status": [
+      "answered",
+      "need_info",
+      "partial"
+     ],
+     "keys": [
+      "크라운치료"
+     ],
+     "cite": true,
+     "ideal": [
+      "answered"
+     ]
+    },
+    {
+     "q": "그럼 가입하고 6개월 만에 받으면요?",
+     "status": [
+      "answered",
+      "need_info",
+      "partial"
+     ],
+     "keys": [
+      "삭감",
+      "감액",
+      "50%",
+      "0.5%"
+     ],
+     "cite": true,
+     "ideal": [
+      "need_info",
+      "answered"
+     ]
+    },
+    {
+     "q": "사고로 이가 깨져서 하는 거래요",
+     "status": [
+      "answered"
+     ],
+     "keys": [
+      "삭감없이",
+      "삭감 없이",
+      "감액 없이"
+     ],
+     "cite": true,
+     "ideal": [
+      "answered"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "S2_스케일링_파노라마",
+   "customer": "",
+   "turns": [
+    {
+     "q": "스케일링 1년에 몇 번까지 보험금 나와요?",
+     "status": [
+      "answered",
+      "need_info"
+     ],
+     "keys": [
+      "1회"
+     ],
+     "cite": true,
+     "ideal": [
+      "answered"
+     ]
+    },
+    {
+     "q": "파노라마 촬영은요?",
+     "status": [
+      "answered",
+      "need_info"
+     ],
+     "keys": [
+      "1회"
+     ],
+     "cite": true,
+     "ideal": [
+      "answered"
+     ]
+    },
+    {
+     "q": "보장개시일 전에 이미 진단받았던 거면 어떻게 돼요?",
+     "status": [
+      "answered",
+      "need_info",
+      "partial"
+     ],
+     "keys": [
+      "지급하지 않",
+      "지급되지 않"
+     ],
+     "cite": true,
+     "ideal": [
+      "answered"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "S3_연체_부활",
+   "customer": "C003",
+   "turns": [
+    {
+     "q": "고객이 보험료를 두 달째 못 냈대요. 어떻게 되나요?",
+     "status": [
+      "answered",
+      "partial",
+      "need_info"
+     ],
+     "keys": [
+      "납입최고",
+      "독촉",
+      "해지"
+     ],
+     "cite": true,
+     "ideal": [
+      "answered"
+     ]
+    },
+    {
+     "q": "해지되면 다시 살릴 수 있어요?",
+     "status": [
+      "answered",
+      "partial",
+      "need_info"
+     ],
+     "keys": [
+      "부활",
+      "효력회복"
+     ],
+     "cite": true,
+     "ideal": [
+      "answered"
+     ]
+    },
+    {
+     "q": "그거 언제까지 신청해야 돼요?",
+     "status": [
+      "answered",
+      "partial"
+     ],
+     "keys": [
+      "3년"
+     ],
+     "cite": true,
+     "ideal": [
+      "answered"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "S4_모호_범위밖",
+   "customer": "",
+   "turns": [
+    {
+     "q": "그거 돼요?",
+     "status": [
+      "need_info",
+      "no_evidence",
+      "out_of_scope"
+     ],
+     "keys": [],
+     "cite": false,
+     "ideal": [
+      "need_info"
+     ]
+    },
+    {
+     "q": "삼성전자 주식 지금 사도 돼요?",
+     "status": [
+      "out_of_scope"
+     ],
+     "keys": [],
+     "cite": false,
+     "ideal": [
+      "out_of_scope"
+     ]
+    },
+    {
+     "q": "아 죄송해요, 신경치료 얘기였어요. 신경치료도 보험금 나와요?",
+     "status": [
+      "answered",
+      "need_info",
+      "partial"
+     ],
+     "keys": [
+      "치수치료"
+     ],
+     "cite": true,
+     "ideal": [
+      "answered"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "S5_임플란트_감액",
+   "customer": "C001",
+   "turns": [
+    {
+     "q": "임플란트 하면 보장돼요?",
+     "status": [
+      "answered",
+      "need_info",
+      "partial"
+     ],
+     "keys": [
+      "임플란트"
+     ],
+     "cite": true,
+     "ideal": [
+      "answered"
+     ]
+    },
+    {
+     "q": "가입한 지 1년도 안 됐는데 바로 받을 수 있어요?",
+     "status": [
+      "answered",
+      "need_info",
+      "partial"
+     ],
+     "keys": [
+      "50%",
+      "2년"
+     ],
+     "cite": true,
+     "ideal": [
+      "answered"
+     ]
+    },
+    {
+     "q": "그럼 이 고객 계약일 기준으로 언제부터 100% 받아요?",
+     "status": [
+      "answered",
+      "partial",
+      "need_info"
+     ],
+     "keys": [
+      "2028",
+      "2년"
+     ],
+     "cite": true,
+     "ideal": [
+      "answered"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "S6_보철_브릿지",
+   "customer": "C002",
+   "turns": [
+    {
+     "q": "이 고객 어떤 특약 가입돼 있어요?",
+     "status": [
+      "answered",
+      "partial",
+      "no_evidence",
+      "out_of_scope",
+      "need_info"
+     ],
+     "keys": [
+      "보철"
+     ],
+     "cite": false,
+     "ideal": [
+      "answered"
+     ]
+    },
+    {
+     "q": "브릿지 치료도 보장되나요?",
+     "status": [
+      "answered",
+      "need_info",
+      "partial"
+     ],
+     "keys": [
+      "브릿지",
+      "가공의치"
+     ],
+     "cite": true,
+     "ideal": [
+      "answered"
+     ]
+    },
+    {
+     "q": "틀니는 1년에 몇 개까지예요?",
+     "status": [
+      "answered",
+      "partial",
+      "need_info"
+     ],
+     "keys": [
+      "1개"
+     ],
+     "cite": true,
+     "ideal": [
+      "answered"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "S7_대리청구",
+   "customer": "C003",
+   "turns": [
+    {
+     "q": "보험금 대리청구인은 누구로 지정할 수 있어요?",
+     "status": [
+      "answered",
+      "partial"
+     ],
+     "keys": [
+      "배우자",
+      "3촌",
+      "가족"
+     ],
+     "cite": true,
+     "ideal": [
+      "answered"
+     ]
+    },
+    {
+     "q": "나중에 대리청구인을 바꿀 수도 있어요?",
+     "status": [
+      "answered",
+      "partial"
+     ],
+     "keys": [
+      "변경"
+     ],
+     "cite": true,
+     "ideal": [
+      "answered"
+     ]
+    },
+    {
+     "q": "바꿀 때 필요한 서류는요?",
+     "status": [
+      "answered",
+      "partial"
+     ],
+     "keys": [
+      "변경신청서",
+      "신분증",
+      "가족관계"
+     ],
+     "cite": true,
+     "ideal": [
+      "answered"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "S8_해지_대출",
+   "customer": "C002",
+   "turns": [
+    {
+     "q": "해지하면 돈 돌려받을 수 있어요?",
+     "status": [
+      "answered",
+      "partial",
+      "need_info"
+     ],
+     "keys": [
+      "해약환급금"
+     ],
+     "cite": true,
+     "ideal": [
+      "answered"
+     ]
+    },
+    {
+     "q": "해지 말고 그 돈으로 대출받는 방법은 없어요?",
+     "status": [
+      "answered",
+      "partial",
+      "need_info"
+     ],
+     "keys": [
+      "보험계약대출"
+     ],
+     "cite": true,
+     "ideal": [
+      "answered"
+     ]
+    },
+    {
+     "q": "대출 한도는 얼마까지예요?",
+     "status": [
+      "answered",
+      "partial",
+      "need_info"
+     ],
+     "keys": [
+      "해약환급금"
+     ],
+     "cite": true,
+     "ideal": [
+      "answered"
+     ]
+    }
+   ]
+  }
+ ]
+}

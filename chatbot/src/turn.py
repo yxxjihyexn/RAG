@@ -1,0 +1,242 @@
+"""한 턴 처리: 강의자료 66쪽의 8단계
+
+ 1 질문 입력      : 질문 + 상담 상태 요약 + 최근 2~3턴 (Context Engineering)
+ 2 질의 재작성    ┐
+ 3 의도 분류      ├ Haiku 1번 (Function calling: 모델이 search_policy 등의 '인자'로 재작성·의도·특약을 채움)
+ 4 약관 검색      ┘ 실행은 우리 코드 (search_tool.py, 0.2초)
+ 5 근거 판정      : Haiku 1번, 조각마다 0/1/2점 (Rubric)
+ 6 답변 생성      ┐ Haiku 1번: 조건 대조(CoT) → 결론 → 인용 → 되묻기 → 상태 갱신
+ 7 구조화 출력    ┘ (Structured Outputs, schemas/answer.schema.json)
+ 8 화면 표시      : app.py
+
+코드 쪽 안전장치
+ - 인용(quote)이 실제 근거 원문에 있는지 글자 단위로 확인 (지어낸 인용 잡기)
+ - 답했다고 했는데 확인된 인용이 하나도 없으면 상태를 낮추고 경고
+"""
+import json
+import re
+import time
+from collections import Counter
+from pathlib import Path
+
+from . import llm, search_tool
+
+CHATBOT = Path(__file__).resolve().parents[1]
+MAX_EVIDENCE = 4      # 답변 단계에 넘기는 근거 수 (2점 우선)
+JUDGE_N = 10          # 근거 판정에 넘기는 후보 수
+
+
+def prompt(name: str) -> str:
+    return (CHATBOT / "prompts" / f"{name}.md").read_text(encoding="utf-8")
+
+
+def schema(name: str) -> dict:
+    return json.loads((CHATBOT / "schemas" / f"{name}.schema.json").read_text(encoding="utf-8"))
+
+
+def fill(template: str, **kw) -> str:
+    for k, v in kw.items():
+        template = template.replace("{{" + k + "}}", str(v))
+    return template
+
+
+def new_state(customer_id: str = "") -> dict:
+    return {"customer_id": customer_id, "customer": None, "topic": "", "customer_facts": [], "open_questions": [], "summary": ""}
+
+
+def state_text(state: dict) -> str:
+    if not any([state.get("customer_id"), state.get("topic"), state.get("summary")]):
+        return "(없음 - 첫 질문)"
+    s = {k: state[k] for k in ("customer_id", "topic", "customer_facts", "open_questions", "summary") if state.get(k)}
+    if state.get("customer"):
+        c = state["customer"]
+        s["가입계약"] = c.get("contracts")
+        s["계약일"] = f'{c.get("contract_date")} ({c.get("renewal")})'
+    return json.dumps(s, ensure_ascii=False)
+
+
+def recent_text(history: list[dict], n: int = 3) -> str:
+    if not history:
+        return "(없음)"
+    out = []
+    for h in history[-n:]:
+        a = h["answer"].replace("\n", " ")
+        out.append(f'상담사: {h["question"]}\n도우미: {a[:300]}')
+    return "\n".join(out)
+
+
+def customer_text(state: dict) -> str:
+    c = state.get("customer")
+    if not c:
+        return "(정보 없음)"
+    return f'고객 {c["customer_id"]}, 가입: {", ".join(c["contracts"])}, 계약일 {c["contract_date"]} ({c["renewal"]})'
+
+
+def _bigrams(t: str) -> Counter:
+    t = "".join(ch for ch in t if ch.isalnum())
+    return Counter(t[i:i + 2] for i in range(len(t) - 1))
+
+
+def quote_in(quote: str, text: str) -> float:
+    """인용 글자쌍(bigram)이 근거 원문에 들어 있는 비율 (대회 채점과 같은 방식)"""
+    q, t = _bigrams(quote), _bigrams(text)
+    tot = sum(q.values())
+    return sum(min(c, t[b]) for b, c in q.items()) / tot if tot else 0.0
+
+
+# ---------------- 2~4. 질의 재작성 + 의도 분류 + 도구 호출 ----------------
+def plan_and_search(question: str, state: dict, history: list[dict], trace: dict) -> dict:
+    messages = [{"role": "user", "content": fill(prompt("plan_user"), state=state_text(state),
+                                                 recent_turns=recent_text(history), question=question)}]
+    if state.get("customer_id") and not state.get("customer"):
+        messages[0]["content"] += f"\n(참고: 상담 중인 고객번호 {state['customer_id']})"
+    plan = {"standalone_question": question, "intent": "", "contract": "", "searches": [], "hits": [], "hit_lists": []}
+    for _round in range(3):
+        r, u = llm.call_tools("2-4 재작성·의도·도구선택", prompt("plan_system"), messages, search_tool.TOOLS)
+        trace["usage"].append(u)
+        calls = [b for b in r.content if b.type == "tool_use"]
+        if not calls:
+            break
+        results, need_more = [], False
+        for b in calls:
+            t0 = time.time()
+            out = search_tool.run_tool(b.name, b.input)
+            sec = round(time.time() - t0, 2)
+            trace["tools"].append({"name": b.name, "args": b.input, "sec": sec,
+                                   "n": len(out) if isinstance(out, list) else None})
+            if b.name in ("search_policy", "no_search"):
+                plan["standalone_question"] = b.input.get("standalone_question") or question
+                plan["intent"] = b.input.get("intent", plan["intent"])
+            if b.name == "search_policy":
+                plan["contract"] = b.input.get("contract", "")
+                plan["searches"].append(b.input.get("query", ""))
+            if isinstance(out, list):
+                plan["hit_lists"].append(out)
+            if b.name == "get_contract":
+                if "error" not in out:
+                    state["customer"] = out
+                need_more = True  # 계약 정보를 보고 다시 검색하도록 결과를 돌려준다
+            results.append({"type": "tool_result", "tool_use_id": b.id,
+                            "content": json.dumps(out if b.name == "get_contract" else {"검색결과": len(out) if isinstance(out, list) else 0}, ensure_ascii=False)})
+        if not need_more:
+            break
+        messages += [{"role": "assistant", "content": r.content}, {"role": "user", "content": results}]
+    if not plan["intent"]:  # 모델이 도구를 안 불렀으면: 안전하게 원래 질문으로 검색
+        plan["intent"] = "보장여부"
+        plan["hits"] = search_tool.search_policy(question)
+        trace["tools"].append({"name": "search_policy(대체)", "args": {"query": question}, "sec": 0, "n": len(plan["hits"])})
+    # 검색을 여러 번 했으면(비교 질문) 결과 목록을 번갈아 섞고 중복 제거 → 양쪽 근거가 고루 판정에 올라가게
+    lists = plan["hit_lists"] or [plan["hits"]]
+    uniq, seen = [], set()
+    for rank in range(max(len(l) for l in lists) if lists else 0):
+        for l in lists:
+            if rank < len(l) and l[rank]["chunk_id"] not in seen:
+                seen.add(l[rank]["chunk_id"])
+                uniq.append(l[rank])
+    plan["hits"] = uniq[:JUDGE_N]
+    return plan
+
+
+# ---------------- 5. 근거 판정 (Rubric 0/1/2) ----------------
+def judge(question: str, hits: list[dict], state: dict, trace: dict) -> list[dict]:
+    if not hits:
+        return []
+    passages = "\n".join(
+        f'<passage n="{i + 1}" contract="{h["contract"]}" article="{h["article"]}" page="{h["page"]}">\n{h["text"]}\n</passage>'
+        for i, h in enumerate(hits))
+    out, u = llm.call_json("5 근거판정", prompt("judge_system"),
+                           fill(prompt("judge_user"), question=question, customer=customer_text(state), passages=passages),
+                           schema("judge"))
+    trace["usage"].append(u)
+    sc = {c["n"] - 1: c for c in out["checks"]}
+    for i, h in enumerate(hits):
+        h["score"] = sc.get(i, {}).get("score", 0)
+        h["reason"] = sc.get(i, {}).get("reason", "")
+    return hits
+
+
+# ---------------- 6~7. 답변 생성 + 구조화 출력 ----------------
+def answer(plan: dict, evidence: list[dict], state: dict, history: list[dict], trace: dict) -> dict:
+    ev = "\n".join(
+        f'<evidence id="{h["eid"]}" contract="{h["contract"]}" article="{h["article"]}" page="{h["page"]}" score="{h["score"]}">\n{h["text"]}\n</evidence>'
+        for h in evidence) or "(근거 없음)"
+    out, u = llm.call_json("6-7 답변·구조화출력", prompt("answer_system"),
+                           fill(prompt("answer_user"), state=state_text(state), recent_turns=recent_text(history),
+                                customer=customer_text(state), question=plan["standalone_question"],
+                                intent=plan["intent"], evidence=ev),
+                           schema("answer"), max_tokens=4000)
+    trace["usage"].append(u)
+    return out
+
+
+NUM = re.compile(r"\d+(?:\.\d+)?")
+PCT = re.compile(r"([가-힣A-Za-z]+)의\s*(\d+(?:\.\d+)?)\s*%")  # "특약보험가입금액의 0.5%" → (기준, 숫자)
+SCRIPT_MAX = 100  # 고객 안내 멘트 글자 수 목표 (소리 내 읽어 약 15초)
+SCRIPT_MAX_SPLIT = 130  # 경우를 나눠 답할 때만 허용하는 상한
+
+
+def customer_script(plan: dict, out: dict, trace: dict) -> dict | None:
+    """(도전 기법) 고객 안내 멘트: 답변이 나온 뒤 Haiku를 한 번 더 불러 고객에게 읽어 줄 말로 바꾼다 (Prompt chaining).
+    되묻기(need_info) 턴은 follow_up_question이 이미 고객용 질문이라 만들지 않는다."""
+    if out["answer_status"] == "need_info":
+        return None
+    sc, u = llm.call_json("9 고객 안내 멘트", prompt("script_system"),
+                          fill(prompt("script_user"), question=plan["standalone_question"], answer=out["answer"]),
+                          schema("script"), max_tokens=1500)
+    trace["usage"].append(u)
+    # 코드 검사: 답변에 없는 숫자가 멘트에 새로 생기지 않았는지, 풀어 준다던 용어가 실제 멘트에 있는지
+    new_nums = sorted(set(NUM.findall(sc["script"])) - set(NUM.findall(out["answer"])))
+    missing_terms = [t["term"] for t in sc["terms"] if t["term"].replace(" ", "") not in sc["script"].replace(" ", "")]
+    # % 기준 검사: 답변의 "특약보험가입금액의 0.5%"가 멘트에서 "보험금의 0.5%"처럼 다른 기준으로 바뀌면 표시
+    base_ans: dict[str, set] = {}
+    for b, n in PCT.findall(out["answer"]):
+        base_ans.setdefault(n, set()).add(b)
+    base_mismatch = [f"{b}의 {n}%" for b, n in PCT.findall(sc["script"])
+                     if n in base_ans and not any(b in a or a in b for a in base_ans[n])]
+    return {**sc, "new_numbers": new_nums, "missing_terms": missing_terms, "base_mismatch": base_mismatch,
+            "length": len(sc["script"]),
+            "over_target": len(sc["script"]) > SCRIPT_MAX, "too_long": len(sc["script"]) > SCRIPT_MAX_SPLIT}
+
+
+def run_turn(question: str, state: dict, history: list[dict]) -> dict:
+    t0 = time.time()
+    trace = {"usage": [], "tools": []}
+    plan = plan_and_search(question, state, history, trace)
+    no_search = plan["intent"] in ("가입내역", "약관외", "인사_잡담", "정보부족") and not plan["hits"]
+    judged = [] if no_search else judge(plan["standalone_question"], plan["hits"], state, trace)
+    good = sorted([h for h in judged if h["score"] >= 1], key=lambda h: -h["score"])[:MAX_EVIDENCE]
+    for k, h in enumerate(good, 1):
+        h["eid"] = f"E{k}"
+    out = answer(plan, good, state, history, trace)
+
+    # --- 코드 안전장치: 인용 확인 ---
+    by_id = {h["eid"]: h for h in good}
+    cites = []
+    for c in out["citations"]:
+        h = by_id.get(c["evidence_id"])
+        cov = quote_in(c["quote"], h["text"]) if h else 0.0
+        cites.append({**c, "verified": cov >= 0.8, "coverage": round(cov, 2),
+                      "contract": h["contract"] if h else "?", "article": h["article"] if h else "?",
+                      "page": h["page"] if h else None})
+    warnings = []
+    contract_only = plan["intent"] == "가입내역" and state.get("customer")  # 가입 내역 답은 약관이 아니라 계약 데이터가 근거
+    if out["answer_status"] in ("answered", "partial") and not any(c["verified"] for c in cites) and not contract_only:
+        warnings.append("답변에 확인된 약관 인용이 없습니다 → '근거 부족'으로 낮춤")
+        out["answer_status"] = "no_evidence"
+    if any(not c["verified"] for c in cites):
+        warnings.append(f"원문과 다른 인용 {sum(not c['verified'] for c in cites)}개 (화면에 표시)")
+
+    script = customer_script(plan, out, trace)
+    if script and script["base_mismatch"]:
+        warnings.append(f"고객 안내 멘트의 % 기준이 답변과 다름 {script['base_mismatch']} → 상담사 확인 필요")
+    if script and script["new_numbers"]:
+        warnings.append(f"고객 안내 멘트에 답변에 없는 숫자 {script['new_numbers']} → 상담사 확인 필요")
+
+    # --- 8. 상태 갱신 ---
+    su = out["state_update"]
+    state.update({"topic": su["topic"], "customer_facts": su["customer_facts"][:8],
+                  "open_questions": su["open_questions"][:4], "summary": su["summary"]})
+    return {"question": question, "standalone_question": plan["standalone_question"], "intent": plan["intent"],
+            "contract": plan["contract"], "searches": plan["searches"], "tools": trace["tools"],
+            "judged": judged, "evidence": good, "out": out, "citations": cites, "warnings": warnings, "script": script,
+            "usage": trace["usage"], "total_sec": round(time.time() - t0, 2)}

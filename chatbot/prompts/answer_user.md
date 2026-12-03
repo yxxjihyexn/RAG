@@ -1,0 +1,10 @@
+<state>
+{{state}}
+</state>
+<recent_turns>
+{{recent_turns}}
+</recent_turns>
+<customer>{{customer}}</customer>
+<question>{{question}}</question>
+<intent>{{intent}}</intent>
+{{evidence}}
