@@ -241,6 +241,44 @@ def customer_script(plan: dict, out: dict, trace: dict) -> dict | None:
             "over_target": len(sc["script"]) > SCRIPT_MAX, "too_long": len(sc["script"]) > SCRIPT_MAX_SPLIT}
 
 
+# ---------------- 금액 조항 색인 (data/benefit_index.json, 원본 PDF 표와 대조해 정리) ----------------
+BENEFIT = json.loads((CHATBOT / "data" / "benefit_index.json").read_text(encoding="utf-8"))
+MAX_BENEFIT = 4
+
+
+def _nos(t: str) -> str:
+    return t.replace(" ", "")
+
+
+def benefit_text(r: dict) -> str:
+    t = f'{r["treatment"]} 보험금 ({r["contract"]}): {r["unit"]} {r["rate"]}.'
+    for x in r["reduced"]:
+        t += f' 다만 {x["period"]}에 {x["cause"]}이면 {x["rate"]}.'
+    return t
+
+
+def benefit_rows(text: str, customer: dict | None) -> list[dict]:
+    """질문에 나온 치료(별칭 포함)의 금액 줄을 고른다. 고객이 있으면 고객이 가입한 계약 줄만.
+    같은 치료가 여러 계약에 있으면(예: 크라운 = 주계약 + 크라운치료보장특약) 모두 들어간다 → 한쪽 금액만 찾아오는 문제를 막음."""
+    q = _nos(text)
+    rows = [r for r in BENEFIT["rows"] if any(_nos(a) in q for a in r["aliases"])]
+    if customer:
+        mine = [_nos(c) for c in customer["contracts"]]
+        rows = [r for r in rows if any(_nos(r["contract"]).startswith(m[:8]) or m.startswith(_nos(r["contract"])[:8]) for m in mine)]
+    out = []
+    for k, r in enumerate(rows[:MAX_BENEFIT], 1):
+        out.append({"eid": f"T{k}", "contract": r["contract"], "article": "보험금 지급기준표 (금액 조항 색인)", "page": r["page"],
+                    "pages": [r["page"]], "score": 2, "reason": "금액 조항 색인", "text": benefit_text(r), "benefit_id": r["id"],
+                    "rates": [r["rate"]] + [x["rate"] for x in r["reduced"]]})
+    return out
+
+
+def missing_contract_rates(answer_text: str, trows: list[dict]) -> list[str]:
+    """색인에서 넣은 계약 중 기본 지급률이 답변에 안 나온 계약 → 한쪽 금액만 안내할 위험"""
+    a = _nos(answer_text)
+    return sorted({t["contract"] for t in trows if _nos(t["rates"][0]) not in a})
+
+
 def run_turn(question: str, state: dict, history: list[dict]) -> dict:
     t0 = time.time()
     trace = {"usage": [], "tools": []}
@@ -250,6 +288,9 @@ def run_turn(question: str, state: dict, history: list[dict]) -> dict:
     good = sorted([h for h in judged if h["score"] >= 1], key=lambda h: -h["score"])[:MAX_EVIDENCE]
     for k, h in enumerate(good, 1):
         h["eid"] = f"E{k}"
+    # 금액 조항 색인: 질문의 치료가 고객 계약의 금액 조항에 있으면, 해당 계약 줄을 모두 근거(T1…)로 앞에 넣는다
+    trows = [] if no_search else benefit_rows(plan["standalone_question"] + " " + question, state.get("customer"))
+    good = trows + good
     out = answer(plan, good, state, history, trace)
 
     # --- 코드 안전장치: 인용 확인 ---
@@ -273,6 +314,9 @@ def run_turn(question: str, state: dict, history: list[dict]) -> dict:
     exd = example_dates(out["answer"], [h["text"] for h in good], state.get("customer"))
     if exd:
         warnings.append(f"약관 속 예시 날짜 {exd}가 답변에 있음 → 고객 계약일로 다시 계산 필요")
+    miss = missing_contract_rates(out["answer"], trows) if len({t["contract"] for t in trows}) >= 2 else []
+    if miss and out["answer_status"] in ("answered", "partial"):
+        warnings.append(f"같은 치료를 보장하는 다른 계약의 금액이 답변에 없음 {miss} → 상담사 확인 필요")
     mix = pct_mix(out["answer"]) + (pct_mix(script["script"]) if script else [])
     if mix:  # 드물지만(지난 평가 528개 중 4개) 잘못 안내로 이어지므로 매번 코드로 검사
         warnings.append(f"지급률과 감액 비율을 섞은 표현 {mix} → 상담사 확인 필요")
@@ -287,5 +331,5 @@ def run_turn(question: str, state: dict, history: list[dict]) -> dict:
                   "open_questions": su["open_questions"][:4], "summary": su["summary"]})
     return {"question": question, "standalone_question": plan["standalone_question"], "intent": plan["intent"],
             "contract": plan["contract"], "searches": plan["searches"], "tools": trace["tools"],
-            "judged": judged, "evidence": good, "out": out, "citations": cites, "warnings": warnings, "script": script,
+            "judged": judged, "evidence": good, "benefit_rows": [t["benefit_id"] for t in trows], "out": out, "citations": cites, "warnings": warnings, "script": script,
             "usage": trace["usage"], "total_sec": round(time.time() - t0, 2)}
