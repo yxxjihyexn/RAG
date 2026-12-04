@@ -102,6 +102,7 @@ def quote_in(quote: str, text: str) -> float:
 # ---------------- 2~4. 질의 재작성 + 의도 분류 + 도구 호출 ----------------
 LABEL = {"think": "질문 이해 중", "search": "약관 검색 중", "contract": "계약 확인 중", "clause": "약관 검색 중",
          "judge": "후보 조항 매칭 중", "nosearch": "답변 생성 중", "answer": "답변 생성 중", "check": "",
+         "show_plan": "", "show_answer": "",
          "script": "안내 멘트 생성 중", "script_retry": "빠진 금액 재생성 중"}
 
 
@@ -390,12 +391,16 @@ def missing_contract_rates(answer_text: str, trows: list[dict]) -> list[str]:
     return sorted({t["contract"] for t in trows if _nos(t["rates"][0]) not in a})
 
 
-def run_turn(question: str, state: dict, history: list[dict], on_progress=None) -> dict:
-    """on_progress: 화면이 넘겨 주는 함수. 단계가 바뀔 때마다 진행 메시지 한 줄을 받는다 (도전 기법: 스트리밍)."""
+def run_turn(question: str, state: dict, history: list[dict], on_progress=None, on_partial=None) -> dict:
+    """on_progress: 화면이 넘겨 주는 함수. 단계가 바뀔 때마다 진행 메시지 한 줄을 받는다 (도전 기법: 스트리밍).
+    on_partial(kind, data): 준비된 결과부터 먼저 보여 주기. kind="plan"(이해한 질문·분류) → "answer"(검사를 마친 본문) → 끝에 전체."""
     t0 = time.time()
     trace = {"usage": [], "tools": [], "t0": t0, "on_progress": on_progress, "progress": []}
     say(trace, "think")
     plan = plan_and_search(question, state, history, trace)
+    if on_partial:
+        on_partial("plan", {"standalone_question": plan["standalone_question"], "intent": plan["intent"], "contract": plan["contract"]})
+    say(trace, "show_plan", "이해한 질문·분류 표시")
     no_search = plan["intent"] in ("가입내역", "약관외", "인사_잡담", "정보부족") and not plan["hits"]
     if no_search:
         say(trace, "nosearch", "약관 검색이 필요 없는 질문")
@@ -432,19 +437,28 @@ def run_turn(question: str, state: dict, history: list[dict], on_progress=None) 
         out["answer_status"] = "no_evidence"
     if any(not c["verified"] for c in cites):
         warnings.append(f"원문과 다른 인용 {sum(not c['verified'] for c in cites)}개 (화면에 표시)")
-
-    if out["answer_status"] != "need_info":
-        say(trace, "script")
-    script = customer_script(plan, out, trace, trows)
+    # 답변 본문 검사는 모두 멘트보다 먼저 → 검사를 마친 본문을 먼저 보여 줄 수 있음
     exd = example_dates(out["answer"], [h["text"] for h in good], state.get("customer"))
     if exd:
         warnings.append(f"약관 속 예시 날짜 {exd}가 답변에 있음 → 고객 계약일로 다시 계산 필요")
     miss = missing_contract_rates(out["answer"], trows) if len({t["contract"] for t in trows}) >= 2 else []
     if miss and out["answer_status"] in ("answered", "partial"):
         warnings.append(f"같은 치료를 보장하는 다른 계약의 금액이 답변에 없음 {miss} → 상담사 확인 필요")
-    mix = pct_mix(out["answer"]) + (pct_mix(script["script"]) if script else [])
+    mix = pct_mix(out["answer"])
     if mix:  # 드물지만(지난 평가 528개 중 4개) 잘못 안내로 이어지므로 매번 코드로 검사
         warnings.append(f"지급률과 감액 비율을 섞은 표현 {mix} → 상담사 확인 필요")
+    if on_partial:
+        on_partial("answer", {"out": out, "intent": plan["intent"], "citations": cites, "warnings": list(warnings),
+                              "evidence": good, "sec": round(time.time() - t0, 2)})
+    say(trace, "show_answer", "검사를 마친 본문 표시")
+    n_answer_warnings = len(warnings)  # 이 앞은 본문 경고, 뒤는 멘트 경고 (화면에서 나눠 표시)
+
+    if out["answer_status"] != "need_info":
+        say(trace, "script")
+    script = customer_script(plan, out, trace, trows)
+    mix_s = pct_mix(script["script"]) if script else []
+    if mix_s:
+        warnings.append(f"지급률과 감액 비율을 섞은 표현 {mix_s} → 상담사 확인 필요 (고객 안내 멘트)")
     if script and script["base_mismatch"]:
         warnings.append(f"고객 안내 멘트의 % 기준이 답변과 다름 {script['base_mismatch']} → 상담사 확인 필요")
     if script and script["new_numbers"]:
@@ -456,6 +470,6 @@ def run_turn(question: str, state: dict, history: list[dict], on_progress=None) 
                   "open_questions": su["open_questions"][:4], "summary": su["summary"]})
     return {"question": question, "standalone_question": plan["standalone_question"], "intent": plan["intent"],
             "contract": plan["contract"], "searches": plan["searches"], "tools": trace["tools"],
-            "judged": judged, "evidence": good, "benefit_rows": [t["benefit_id"] for t in trows], "supplemented": supplemented, "out": out, "citations": cites, "warnings": warnings, "script": script,
+            "judged": judged, "evidence": good, "benefit_rows": [t["benefit_id"] for t in trows], "supplemented": supplemented, "out": out, "citations": cites, "warnings": warnings, "n_answer_warnings": n_answer_warnings, "script": script,
             "usage": trace["usage"], "progress": trace["progress"] + [{"sec": round(time.time() - t0, 2), "key": "done", "msg": "답변이 준비됐어요", "detail": ""}],
             "total_sec": round(time.time() - t0, 2)}

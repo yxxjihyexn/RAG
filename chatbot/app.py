@@ -42,20 +42,33 @@ def reset(customer_id: str):
     st.session_state.results = []
 
 
-def show_result(r: dict):
-    out = r["out"]
-    label, color = STATUS[out["answer_status"]]
-    st.markdown(f":{color}-background[{label}]  ·  의도 `{r['intent']}`  ·  {r['total_sec']}초")
-    st.markdown(re.sub(r"\s*(고객 확인 필요:)", "\n\n**고객 확인 필요:**", out["answer"]))  # 확인 필요 줄을 목록과 떼어 따로 표시
-    if out["follow_up_question"]:
-        st.info(f"**고객에게 확인할 질문** — {out['follow_up_question']}")
-    sc = r.get("script")
+def show_plan(p: dict):
+    """① 약 2.5초: 이해한 질문과 분류 (상담사가 질문 종류를 먼저 알고, 잘못 이해했으면 바로 다시 묻게)"""
+    st.caption(f"📌 **이렇게 이해했어요** — {p['standalone_question']}  ·  분류 `{p['intent'] or '-'}`"
+               + (f"  ·  계약 `{p['contract']}`" if p.get("contract") and p["contract"] != "모름" else ""))
+
+
+def show_script(sc: dict | None, warnings: list[str] = ()):
+    """③ 약 11초: 고객에게 읽어 줄 멘트"""
     if sc:
         st.success(f"🗣️ **고객 안내 멘트** — {sc['script']}")
         if sc["terms"]:
             st.caption("풀어 준 약관 용어: " + " · ".join(f"{t['term']} = {t['plain']}" for t in sc["terms"]))
         if sc.get("counselor_check"):
             st.caption(f"📋 **상담사 확인 필요:** {sc['counselor_check']}")
+    for w in warnings:
+        st.warning(w)
+
+
+def show_answer(a: dict, sec: float):
+    """② 약 9초: 검사를 마친 본문 + 인용 + 경고 + 근거 원문"""
+    out = a["out"]
+    label, color = STATUS[out["answer_status"]]
+    st.markdown(f":{color}-background[{label}]  ·  의도 `{a['intent']}`  ·  {sec}초")
+    st.markdown(re.sub(r"\s*(고객 확인 필요:)", "\n\n**고객 확인 필요:**", out["answer"]))  # 확인 필요 줄을 목록과 떼어 따로 표시
+    if out["follow_up_question"]:
+        st.info(f"**고객에게 확인할 질문** — {out['follow_up_question']}")
+    r = a
     seen = set()
     for c in r["citations"]:
         key = (c["evidence_id"], c["page"])
@@ -81,6 +94,19 @@ def show_result(r: dict):
             st.markdown(f"**[{h['eid']}] {h['contract']} · {h['article']} · {h['page']}쪽** (판정 {h['score']}점: {h['reason']})")
             st.markdown(f"<div style='font-size:0.85em;line-height:1.5'>{shown}</div>", unsafe_allow_html=True)
             st.divider()
+
+
+def show_result(r: dict):
+    """지난 턴 다시 그리기: 이해한 질문 → 본문 → 멘트 → 기록 (실시간과 같은 순서)"""
+    show_plan(r)
+    n_ans = r.get("n_answer_warnings", len(r["warnings"]))
+    show_answer({**r, "warnings": r["warnings"][:n_ans]}, r["total_sec"])
+    show_script(r.get("script"), r["warnings"][n_ans:])
+    show_details(r)
+
+
+def show_details(r: dict):
+    out = r["out"]
     if r.get("progress"):
         with st.expander(f"진행 기록 · {r['total_sec']}초"):
             st.markdown("\n".join(f"- `{p['sec']:5.1f}초` **{p['msg']}**" + (f" · {p['detail']}" if p.get("detail") else "")
@@ -141,20 +167,34 @@ if q := st.chat_input("고객 문의를 입력하세요 (예: 크라운 치료�
         st.markdown(q)
     with st.chat_message("assistant"):
         # 도전 기법(스트리밍): 기다리는 동안 지금 어느 단계인지, 무엇을 찾았는지 바로바로 보여 준다
+        # 준비된 것부터 먼저: ① 이해한 질문(약 2.5초) → ② 검사를 마친 본문(약 9초) → ③ 고객 안내 멘트(약 11초)
+        plan_box = st.container()
         status = st.status("질문 이해 중", expanded=True)
+        answer_box, script_box = st.container(), st.container()
 
         def on_progress(msg: str):
             status.update(label=msg)
             status.write("· " + msg)
 
+        def on_partial(kind: str, data: dict):
+            if kind == "plan":
+                with plan_box:
+                    show_plan(data)
+            elif kind == "answer":
+                with answer_box:
+                    show_answer(data, data["sec"])
+
         try:
-            r = turn.run_turn(q, st.session_state.state, st.session_state.history, on_progress=on_progress)
+            r = turn.run_turn(q, st.session_state.state, st.session_state.history,
+                              on_progress=on_progress, on_partial=on_partial)
         except Exception as e:  # noqa: BLE001
             status.update(label="처리 중 오류가 났습니다", state="error")
             st.error(f"처리 중 오류가 났습니다: {type(e).__name__}. 잠시 후 다시 시도해 주세요.")
             st.stop()
         status.update(label=f"답변이 준비됐어요 · {r['total_sec']}초", state="complete", expanded=False)
-        show_result(r)
+        with script_box:
+            show_script(r.get("script"), r["warnings"][r["n_answer_warnings"]:])
+            show_details(r)
     st.session_state.history.append({"question": q, "answer": r["out"]["answer"]})
     st.session_state.results.append(r)
     st.rerun()
