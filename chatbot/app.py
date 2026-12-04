@@ -81,6 +81,10 @@ def show_result(r: dict):
             st.markdown(f"**[{h['eid']}] {h['contract']} · {h['article']} · {h['page']}쪽** (판정 {h['score']}점: {h['reason']})")
             st.markdown(f"<div style='font-size:0.85em;line-height:1.5'>{shown}</div>", unsafe_allow_html=True)
             st.divider()
+    if r.get("progress"):
+        with st.expander(f"진행 기록 · {r['total_sec']}초"):
+            st.markdown("\n".join(f"- `{p['sec']:5.1f}초` **{p['msg']}**" + (f" · {p['detail']}" if p.get("detail") else "")
+                                  for p in r["progress"]))
     with st.expander("처리 과정 (8단계)"):
         st.markdown(f"**1 입력** 질문 + 상태 요약 + 최근 3턴\n\n"
                     f"**2 재작성** {r['standalone_question']}\n\n"
@@ -136,12 +140,20 @@ if q := st.chat_input("고객 문의를 입력하세요 (예: 크라운 치료�
     with st.chat_message("user"):
         st.markdown(q)
     with st.chat_message("assistant"):
-        with st.spinner("질문 정리 → 약관 검색 → 근거 판정 → 답변 작성 중…"):
-            try:
-                r = turn.run_turn(q, st.session_state.state, st.session_state.history)
-            except Exception as e:  # noqa: BLE001
-                st.error(f"처리 중 오류가 났습니다: {type(e).__name__}. 잠시 후 다시 시도해 주세요.")
-                st.stop()
+        # 도전 기법(스트리밍): 기다리는 동안 지금 어느 단계인지, 무엇을 찾았는지 바로바로 보여 준다
+        status = st.status("질문 이해 중", expanded=True)
+
+        def on_progress(msg: str):
+            status.update(label=msg)
+            status.write("· " + msg)
+
+        try:
+            r = turn.run_turn(q, st.session_state.state, st.session_state.history, on_progress=on_progress)
+        except Exception as e:  # noqa: BLE001
+            status.update(label="처리 중 오류가 났습니다", state="error")
+            st.error(f"처리 중 오류가 났습니다: {type(e).__name__}. 잠시 후 다시 시도해 주세요.")
+            st.stop()
+        status.update(label=f"답변이 준비됐어요 · {r['total_sec']}초", state="complete", expanded=False)
         show_result(r)
     st.session_state.history.append({"question": q, "answer": r["out"]["answer"]})
     st.session_state.results.append(r)

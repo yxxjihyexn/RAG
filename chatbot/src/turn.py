@@ -100,6 +100,21 @@ def quote_in(quote: str, text: str) -> float:
 
 
 # ---------------- 2~4. 질의 재작성 + 의도 분류 + 도구 호출 ----------------
+LABEL = {"think": "질문 이해 중", "search": "약관 검색 중", "contract": "계약 확인 중", "clause": "약관 검색 중",
+         "judge": "후보 조항 매칭 중", "nosearch": "답변 생성 중", "answer": "답변 생성 중", "check": "",
+         "script": "안내 멘트 생성 중", "script_retry": "빠진 금액 재생성 중"}
+
+
+def say(trace: dict, key: str, detail: str = ""):
+    """(도전 기법: 스트리밍) 진행 상황 알림. 화면에는 짧은 제목(LABEL)만 바로 보여 주고,
+    검색어·조항 수 같은 세부 내용은 시각과 함께 진행 기록에만 남긴다. 제목이 ""인 단계(순식간에 끝나는 코드 검사)는 화면에 안 띄움."""
+    label = LABEL.get(key, key)
+    trace.setdefault("progress", []).append({"sec": round(time.time() - trace["t0"], 2), "key": key,
+                                             "msg": label or "코드 검사", "detail": detail})
+    if label and trace.get("on_progress") and not (trace["progress"][:-1] and trace["progress"][-2]["msg"] == label):
+        trace["on_progress"](label)
+
+
 def plan_and_search(question: str, state: dict, history: list[dict], trace: dict) -> dict:
     messages = [{"role": "user", "content": fill(prompt("plan_user"), state=state_text(state),
                                                  recent_turns=recent_text(history), question=question)}]
@@ -114,6 +129,12 @@ def plan_and_search(question: str, state: dict, history: list[dict], trace: dict
             break
         results, need_more = [], False
         for b in calls:
+            if b.name == "search_policy":
+                say(trace, "search", f'검색어 "{b.input.get("query", "")}"')
+            elif b.name == "get_contract":
+                say(trace, "contract", "고객 가입 계약 조회")
+            elif b.name == "get_clause":
+                say(trace, "clause", "조항 전문 조회")
             t0 = time.time()
             out = search_tool.run_tool(b.name, b.input)
             sec = round(time.time() - t0, 2)
@@ -238,6 +259,7 @@ def customer_script(plan: dict, out: dict, trace: dict, trows: list[dict] | None
     retried = appended = False
     if miss_first:
         retried = True
+        say(trace, "script_retry", f"빠진 계약: {', '.join(miss_first)}")
         sc = gen(f"\n<feedback>이전 멘트에서 {', '.join(miss_first)}의 금액이 빠졌습니다. "
                  f"답변에 나온 계약별 금액을 계약 이름과 함께 모두 넣어 다시 쓰세요.</feedback>")
         miss2 = script_missing_contracts(sc["script"], need)
@@ -368,11 +390,17 @@ def missing_contract_rates(answer_text: str, trows: list[dict]) -> list[str]:
     return sorted({t["contract"] for t in trows if _nos(t["rates"][0]) not in a})
 
 
-def run_turn(question: str, state: dict, history: list[dict]) -> dict:
+def run_turn(question: str, state: dict, history: list[dict], on_progress=None) -> dict:
+    """on_progress: 화면이 넘겨 주는 함수. 단계가 바뀔 때마다 진행 메시지 한 줄을 받는다 (도전 기법: 스트리밍)."""
     t0 = time.time()
-    trace = {"usage": [], "tools": []}
+    trace = {"usage": [], "tools": [], "t0": t0, "on_progress": on_progress, "progress": []}
+    say(trace, "think")
     plan = plan_and_search(question, state, history, trace)
     no_search = plan["intent"] in ("가입내역", "약관외", "인사_잡담", "정보부족") and not plan["hits"]
+    if no_search:
+        say(trace, "nosearch", "약관 검색이 필요 없는 질문")
+    else:
+        say(trace, "judge", f"후보 조항 {len(plan['hits'])}개")
     judged = [] if no_search else judge(plan["standalone_question"], plan["hits"], state, trace)
     good = sorted([h for h in judged if h["score"] >= 1], key=lambda h: -h["score"])[:MAX_EVIDENCE]
     for k, h in enumerate(good, 1):
@@ -380,7 +408,12 @@ def run_turn(question: str, state: dict, history: list[dict]) -> dict:
     # 금액 조항 색인: 질문의 치료가 고객 계약의 금액 조항에 있으면, 해당 계약 줄을 모두 근거(T1…)로 앞에 넣는다
     trows = [] if no_search else benefit_rows(plan["standalone_question"] + " " + question, state.get("customer"))
     good = trows + good
+    if not no_search:
+        where = ", ".join(dict.fromkeys(f'{h["contract"].split("(")[0]} {h["page"]}쪽' for h in good if not h["eid"].startswith("T")))
+        extra = f" + 금액표 {len(trows)}줄" if trows else ""
+        say(trace, "answer", f"근거 {len(good) - len(trows)}개 ({where or '해당 없음'}{extra})")
     out = answer(plan, good, state, history, trace)
+    say(trace, "check", "인용·금액·날짜 코드 검사")
     supplemented = supplement_missing_rates(out, trows) if out["answer_status"] in ("answered", "partial") else []
 
     # --- 코드 안전장치: 인용 확인 ---
@@ -400,6 +433,8 @@ def run_turn(question: str, state: dict, history: list[dict]) -> dict:
     if any(not c["verified"] for c in cites):
         warnings.append(f"원문과 다른 인용 {sum(not c['verified'] for c in cites)}개 (화면에 표시)")
 
+    if out["answer_status"] != "need_info":
+        say(trace, "script")
     script = customer_script(plan, out, trace, trows)
     exd = example_dates(out["answer"], [h["text"] for h in good], state.get("customer"))
     if exd:
@@ -422,4 +457,5 @@ def run_turn(question: str, state: dict, history: list[dict]) -> dict:
     return {"question": question, "standalone_question": plan["standalone_question"], "intent": plan["intent"],
             "contract": plan["contract"], "searches": plan["searches"], "tools": trace["tools"],
             "judged": judged, "evidence": good, "benefit_rows": [t["benefit_id"] for t in trows], "supplemented": supplemented, "out": out, "citations": cites, "warnings": warnings, "script": script,
-            "usage": trace["usage"], "total_sec": round(time.time() - t0, 2)}
+            "usage": trace["usage"], "progress": trace["progress"] + [{"sec": round(time.time() - t0, 2), "key": "done", "msg": "답변이 준비됐어요", "detail": ""}],
+            "total_sec": round(time.time() - t0, 2)}
