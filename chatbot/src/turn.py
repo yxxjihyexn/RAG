@@ -218,15 +218,34 @@ SCRIPT_MAX = 100  # 고객 안내 멘트 글자 수 목표 (소리 내 읽어 �
 SCRIPT_MAX_SPLIT = 130  # 경우를 나눠 답할 때만 허용하는 상한
 
 
-def customer_script(plan: dict, out: dict, trace: dict) -> dict | None:
+def customer_script(plan: dict, out: dict, trace: dict, trows: list[dict] | None = None) -> dict | None:
     """(도전 기법) 고객 안내 멘트: 답변이 나온 뒤 Haiku를 한 번 더 불러 고객에게 읽어 줄 말로 바꾼다 (Prompt chaining).
-    되묻기(need_info) 턴은 follow_up_question이 이미 고객용 질문이라 만들지 않는다."""
+    되묻기(need_info) 턴은 follow_up_question이 이미 고객용 질문이라 만들지 않는다.
+    (v21) 답변에 같은 치료의 계약별 금액이 있는데 멘트에서 한 계약이 빠지면 → 빠진 계약을 알려 주고 한 번 다시 쓰게 하고,
+    그래도 빠지면 코드가 색인 숫자로 한 문장을 덧붙인다."""
     if out["answer_status"] == "need_info":
         return None
-    sc, u = llm.call_json("9 고객 안내 멘트", prompt("script_system"),
-                          fill(prompt("script_user"), question=plan["standalone_question"], answer=out["answer"]),
-                          schema("script"), max_tokens=1500)
-    trace["usage"].append(u)
+    user = fill(prompt("script_user"), question=plan["standalone_question"], answer=out["answer"])
+
+    def gen(extra: str = "") -> dict:
+        s, u = llm.call_json("9 고객 안내 멘트", prompt("script_system"), user + extra, schema("script"), max_tokens=1500)
+        trace["usage"].append(u)
+        return s
+
+    need = amount_group_rows(out["answer"], trows or [])
+    sc = gen()
+    miss_first = script_missing_contracts(sc["script"], need)
+    retried = appended = False
+    if miss_first:
+        retried = True
+        sc = gen(f"\n<feedback>이전 멘트에서 {', '.join(miss_first)}의 금액이 빠졌습니다. "
+                 f"답변에 나온 계약별 금액을 계약 이름과 함께 모두 넣어 다시 쓰세요.</feedback>")
+        miss2 = script_missing_contracts(sc["script"], need)
+        if miss2:
+            appended = True
+            sc["script"] = sc["script"].rstrip() + "".join(
+                " " + contract_rate_sentence(r) for r in need if r["contract"] in miss2)
+    miss_final = script_missing_contracts(sc["script"], need)
     # 코드 검사: 답변에 없는 숫자가 멘트에 새로 생기지 않았는지, 풀어 준다던 용어가 실제 멘트에 있는지
     new_nums = sorted({float(x) for x in NUM.findall(sc["script"])} - {float(x) for x in NUM.findall(out["answer"])})  # 06과 6은 같은 숫자로
     missing_terms = [t["term"] for t in sc["terms"] if t["term"].replace(" ", "") not in sc["script"].replace(" ", "")]
@@ -237,6 +256,8 @@ def customer_script(plan: dict, out: dict, trace: dict) -> dict | None:
     base_mismatch = [f"{b}의 {n}%" for b, n in PCT.findall(sc["script"])
                      if n in base_ans and not any(b in a or a in b for a in base_ans[n])]
     return {**sc, "new_numbers": new_nums, "missing_terms": missing_terms, "base_mismatch": base_mismatch,
+            "contracts_needed": [r["contract"] for r in need], "missing_contracts_first": miss_first,
+            "retried": retried, "appended": appended, "missing_contracts_final": miss_final,
             "length": len(sc["script"]),
             "over_target": len(sc["script"]) > SCRIPT_MAX, "too_long": len(sc["script"]) > SCRIPT_MAX_SPLIT}
 
@@ -269,8 +290,76 @@ def benefit_rows(text: str, customer: dict | None) -> list[dict]:
     for k, r in enumerate(rows[:MAX_BENEFIT], 1):
         out.append({"eid": f"T{k}", "contract": r["contract"], "article": "보험금 지급기준표 (금액 조항 색인)", "page": r["page"],
                     "pages": [r["page"]], "score": 2, "reason": "금액 조항 색인", "text": benefit_text(r), "benefit_id": r["id"],
-                    "rates": [r["rate"]] + [x["rate"] for x in r["reduced"]]})
+                    "treatment": r["treatment"], "rates": [r["rate"]] + [x["rate"] for x in r["reduced"]],
+                    "reduced": r["reduced"]})
     return out
+
+
+def _row_rates(r: dict) -> list[str]:
+    return r.get("rates") or [r["rate"]] + [x["rate"] for x in r["reduced"]]
+
+
+def _contract_words(contract: str) -> list[str]:
+    """멘트에서 그 계약을 가리킨다고 볼 말"""
+    if contract.startswith("주계약"):
+        return ["주계약", "보통약관"]
+    base = contract.replace("보장특약", "")  # 크라운치료보장특약 → 크라운치료
+    return [contract, base + "특약", base.replace("치료", "") + "특약", "특약보험가입금액"]
+
+
+def amount_group_rows(answer_text: str, trows: list[dict]) -> list[dict]:
+    """답변에 금액이 나온 치료 중 여러 계약에 걸친 것(예: 크라운)의 색인 줄 → 멘트에도 계약마다 금액이 있어야 함"""
+    a = _nos(answer_text)
+    groups: dict[str, list[dict]] = {}
+    for t in trows:
+        groups.setdefault(t["treatment"], []).append(t)
+    return [r for rows in groups.values() if len({x["contract"] for x in rows}) >= 2
+            and any(_nos(x) in a for y in rows for x in _row_rates(y)) for r in rows]
+
+
+def script_missing_contracts(script: str, rows: list[dict]) -> list[str]:
+    """측정기 겸 검사기: 멘트에 (계약을 가리키는 말) + (그 계약의 % 숫자 하나)가 둘 다 있어야 그 계약 금액을 말한 것으로 본다.
+    예) "크라운치료보장특약 … 0.5% … 1%"만 있으면 주계약은 빠진 것"""
+    s = _nos(script)
+    miss = []
+    for r in rows:
+        nums = {re.search(r"([\d.]+)%", x).group(1) for x in _row_rates(r)}
+        named = any(_nos(w) in s for w in _contract_words(r["contract"]))
+        if not (named and any(f"{n}%" in s for n in nums)):
+            miss.append(r["contract"])
+    return miss
+
+
+def contract_rate_sentence(r: dict) -> str:
+    """멘트 보충 문장 (숫자는 색인 그대로)"""
+    name = "주계약" if r["contract"].startswith("주계약") else r["contract"]
+    red = r.get("reduced") or []
+    if not red:
+        return f"{name}에서도 {r['rates'][0]}가 나옵니다."
+    m = re.search(r"\d+년 미만", red[0]["period"])
+    return (f"{name}에서도 {r['rates'][0]}가 나오며, "
+            f"가입 {m.group(0) if m else red[0]['period']}에 질병이 원인이면 {red[0]['rate']}입니다.")
+
+
+def supplement_missing_rates(out: dict, trows: list[dict]) -> list[str]:
+    """(v20) 같은 치료가 여러 계약에 있는데 답변에 한 계약 금액만 나오면, 빠진 계약의 색인 줄을 코드가 답변 끝에 덧붙인다.
+    숫자는 사용자가 원본 PDF와 대조한 색인 그대로라 AI가 만들어 낸 숫자가 아니다. 인용도 함께 추가(원문 = 색인 문장)."""
+    a = _nos(out["answer"])
+    groups: dict[str, list[dict]] = {}
+    for t in trows:
+        groups.setdefault(t["treatment"], []).append(t)
+    add = []
+    for rows in groups.values():
+        if len({r["contract"] for r in rows}) < 2:
+            continue
+        if not any(_nos(x) in a for r in rows for x in r["rates"]):  # 금액을 묻는 답이 아니면 건드리지 않음
+            continue
+        add += [r for r in rows if _nos(r["rates"][0]) not in a]
+    if add:
+        out["answer"] += "\n\n📌 **같은 치료를 보장하는 다른 계약 금액** (금액 조항 색인)\n" + "\n".join(
+            f"- {r['text']} [{r['eid']}]" for r in add)
+        out["citations"] += [{"evidence_id": r["eid"], "quote": r["text"]} for r in add]
+    return [r["benefit_id"] for r in add]
 
 
 def missing_contract_rates(answer_text: str, trows: list[dict]) -> list[str]:
@@ -292,6 +381,7 @@ def run_turn(question: str, state: dict, history: list[dict]) -> dict:
     trows = [] if no_search else benefit_rows(plan["standalone_question"] + " " + question, state.get("customer"))
     good = trows + good
     out = answer(plan, good, state, history, trace)
+    supplemented = supplement_missing_rates(out, trows) if out["answer_status"] in ("answered", "partial") else []
 
     # --- 코드 안전장치: 인용 확인 ---
     by_id = {h["eid"]: h for h in good}
@@ -310,7 +400,7 @@ def run_turn(question: str, state: dict, history: list[dict]) -> dict:
     if any(not c["verified"] for c in cites):
         warnings.append(f"원문과 다른 인용 {sum(not c['verified'] for c in cites)}개 (화면에 표시)")
 
-    script = customer_script(plan, out, trace)
+    script = customer_script(plan, out, trace, trows)
     exd = example_dates(out["answer"], [h["text"] for h in good], state.get("customer"))
     if exd:
         warnings.append(f"약관 속 예시 날짜 {exd}가 답변에 있음 → 고객 계약일로 다시 계산 필요")
@@ -331,5 +421,5 @@ def run_turn(question: str, state: dict, history: list[dict]) -> dict:
                   "open_questions": su["open_questions"][:4], "summary": su["summary"]})
     return {"question": question, "standalone_question": plan["standalone_question"], "intent": plan["intent"],
             "contract": plan["contract"], "searches": plan["searches"], "tools": trace["tools"],
-            "judged": judged, "evidence": good, "benefit_rows": [t["benefit_id"] for t in trows], "out": out, "citations": cites, "warnings": warnings, "script": script,
+            "judged": judged, "evidence": good, "benefit_rows": [t["benefit_id"] for t in trows], "supplemented": supplemented, "out": out, "citations": cites, "warnings": warnings, "script": script,
             "usage": trace["usage"], "total_sec": round(time.time() - t0, 2)}

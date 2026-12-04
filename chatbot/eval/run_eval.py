@@ -61,7 +61,7 @@ def main():
                          "judged": [(h["page"], h["score"]) for h in r["judged"]],
                          "answer": r["out"]["answer"], "follow_up": r["out"]["follow_up_question"],
                          "citations": [{k_: c[k_] for k_ in ("evidence_id", "contract", "article", "page", "quote", "verified")} for c in r["citations"]],
-                         "pct_mix": [w for w in r["warnings"] if w.startswith("지급률과")], "warnings": r["warnings"], "usage": r["usage"], "script": r.get("script")})
+                         "pct_mix": [w for w in r["warnings"] if w.startswith("지급률과")], "warnings": r["warnings"], "usage": r["usage"], "script": r.get("script"), "benefit_rows": r.get("benefit_rows"), "supplemented": r.get("supplemented")})
             flag = "".join("O" if m[x] else "X" for x in ("status_ok", "cite_ok", "key_ok", "ideal_ok"))
             print(f"{s['id']:<18} T{k} [{flag}] {r['out']['answer_status']:<12} {r['total_sec']:>5}s  {t['q']}", flush=True)
         rows[-1]["final_state"] = {k: v for k, v in state.items() if k != "customer"}
