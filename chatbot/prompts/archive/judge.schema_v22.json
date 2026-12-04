@@ -1,0 +1,20 @@
+{
+  "type": "object",
+  "properties": {
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "n": {"type": "integer"},
+          "score": {"type": "integer", "enum": [0, 1, 2]},
+          "reason": {"type": "string"}
+        },
+        "required": ["n", "score", "reason"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["checks"],
+  "additionalProperties": false
+}

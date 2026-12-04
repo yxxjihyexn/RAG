@@ -7,10 +7,10 @@
         "type": "object",
         "properties": {
           "n": {"type": "integer"},
-          "score": {"type": "integer", "enum": [0, 1, 2]},
-          "reason": {"type": "string"}
+          "reason": {"type": "string"},
+          "score": {"type": "integer", "enum": [0, 1, 2]}
         },
-        "required": ["n", "score", "reason"],
+        "required": ["n", "reason", "score"],
         "additionalProperties": false
       }
     }
