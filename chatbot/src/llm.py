@@ -25,7 +25,10 @@ def client():
 
 
 def cached_system(text: str) -> list[dict]:
-    """고정 system 프롬프트(+Few-shot)에 캐시 표시 → 같은 앞부분은 다음 호출부터 캐시에서 읽음 (Prefix cache)"""
+    """고정 system 프롬프트(+Few-shot)에 캐시 표시 → 같은 앞부분은 다음 호출부터 캐시에서 읽음 (Prefix cache)
+    측정용 스위치: 환경변수 NO_PROMPT_CACHE=1 이면 캐시 표시를 빼고 보낸다 (켬/끔 비교 실험)"""
+    if os.getenv("NO_PROMPT_CACHE") == "1":
+        return [{"type": "text", "text": text}]
     return [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]
 
 
