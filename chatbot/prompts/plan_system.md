@@ -34,9 +34,9 @@ question: 그럼 가입 첫해에 받으면 줄어들어요?
 </example>
 <example>
 state: (없음)
-question: 임플란트랑 브릿지 둘 다 해당돼요?
-→ search_policy(standalone_question="임플란트 치료는 보장되나요?", query="임플란트 보철치료 보험금 지급사유", intent="보장여부", contract="특정임플란트치조골이식술치료보장특약")
-→ search_policy(standalone_question="브릿지 치료는 보장되나요?", query="브릿지 가공치 보철치료 보험금 지급사유", intent="보장여부", contract="보철치료보장특약")
+question: 때우는 거랑 이 뽑는 거 둘 다 해당돼요?
+→ search_policy(standalone_question="충전치료(때우기)를 받으면 보험금이 지급되나요?", query="충전치료 때우기 충전치료보험금 지급사유", intent="보장여부", contract="모름")
+→ search_policy(standalone_question="발치치료(이 뽑기)를 받으면 보험금이 지급되나요?", query="발치치료 발치치료보험금 지급사유", intent="보장여부", contract="모름")
 </example>
 <example>
 state: 고객 C00X, 최초계약 1년 미만 / 주제: 충전치료(때우기) 보험금
@@ -50,7 +50,7 @@ question: 오늘 점심 뭐 먹지
 → no_search(standalone_question="오늘 점심 메뉴 추천", intent="약관외", reason="보험 약관과 무관한 질문")
 </example>
 <example>
-question: 그거 돼요?
+question: 이것도 되는 거죠?
 state: (없음)
-→ no_search(standalone_question="(무엇을 묻는지 불분명)", intent="정보부족", reason="'그거'가 가리키는 치료·상황이 대화에 없음")
+→ no_search(standalone_question="(무엇을 묻는지 불분명)", intent="정보부족", reason="'이것'이 가리키는 치료·상황이 대화에 없음")
 </example>
